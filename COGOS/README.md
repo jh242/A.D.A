@@ -1,6 +1,6 @@
-# COGOS (Swift)
+# A.D.A (Swift)
 
-Pure-Swift / SwiftUI port of the COGOS app. iOS-only. Targets iOS 26+.
+Pure Swift / SwiftUI app for A.D.A (Autonomous Displayed Agent). iOS-only. Targets iOS 26+. The on-screen name is A.D.A. The Xcode project, target, and scheme stay `COGOS`.
 
 ## Xcode project setup
 
@@ -14,6 +14,8 @@ open COGOS.xcodeproj
 ```
 
 Then build & run on a physical device (BLE can't be simulated).
+
+TestFlight and App Store Connect uploads are in [`docs/RELEASING.md`](../docs/RELEASING.md).
 
 Cloud agents (Linux) install Swift + XcodeGen and compile IMAP/SwiftMail with:
 
@@ -30,7 +32,7 @@ edit `project.yml` and re-run `xcodegen generate`.
 
 Enter the HTTPS Hermes API URL and access token in Settings, or export
 `HERMES_API_URL` and `HERMES_API_KEY` in the Xcode scheme. The token is stored
-in Keychain. Hermes owns model selection, memory, skills, and tools; COGOS
+in Keychain. Hermes owns model selection, memory, skills, and tools; A.D.A
 sends only final speech transcripts and renders streamed final-answer text.
 
 ## OpenRouter spoken agent

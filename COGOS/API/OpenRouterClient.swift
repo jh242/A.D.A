@@ -75,7 +75,7 @@ struct OpenRouterClient: Sendable {
         baseURL: URL = OpenRouterClient.defaultBaseURL,
         session: URLSession = .shared,
         httpReferer: String = "https://github.com/jh242/COGOS",
-        appTitle: String = "COGOS"
+        appTitle: String = "A.D.A"
     ) {
         self.apiKey = apiKey
         self.model = model

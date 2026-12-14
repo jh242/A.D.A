@@ -116,7 +116,7 @@ struct SettingsView: View {
             } header: {
                 Text("Voice")
             } footer: {
-                Text("COGOS sends your question after this many seconds of silence.")
+                Text("A.D.A sends your question after this many seconds of silence.")
             }
 
             Section {

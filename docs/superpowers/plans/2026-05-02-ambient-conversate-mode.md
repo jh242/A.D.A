@@ -6,7 +6,7 @@ Add an optional, unbound-by-default conversation intelligence mode for the
 Even Realities G1 glasses. From neutral state, the user may bind a
 double-click on either sidebar to start or stop this mode.
 
-When active, COGOS listens to nearby conversation audio, streams it to a
+When active, A.D.A listens to nearby conversation audio, streams it to a
 realtime reasoning backend, and displays only high-value, compact cues on
 the glasses: factual checks, clarifying questions, action items, or
 memory-worthy names/dates/places.
@@ -179,7 +179,7 @@ iPhone PCM16 audio
 The Realtime session should be instructed to be silence-biased and output
 structured cue candidates only when useful.
 
-Provider output should be text/JSON for COGOS. Audio output is not needed
+Provider output should be text/JSON for A.D.A. Audio output is not needed
 for the first version.
 
 ### Later provider: Qwen Omni / vLLM-Omni

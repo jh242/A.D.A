@@ -2,7 +2,7 @@
 
 ## Context
 
-COGOS is currently a functional developer/demo app for controlling Even Realities G1 glasses. The SwiftUI surface is small and useful, but it still reads as an engineering tool:
+A.D.A is currently a functional developer/demo app for controlling Even Realities G1 glasses. The SwiftUI surface is small and useful, but it still reads as an engineering tool:
 
 - `HomeView` uses plain rounded rectangles and the title "Even AI Demo".
 - `FeaturesView` exposes dev-only routes (`BLE Probe`, `Text Send`) alongside user-facing settings.
@@ -16,7 +16,7 @@ Intended outcome: make the app feel like a polished iOS companion app for G1 gla
 
 Recommended direction: a native SwiftUI `TabView` companion-app shell with three user-centered areas:
 
-1. **Home** — the operational dashboard: glasses connection state, scan/connect action, paired glasses discovery, battery, current assistant/session state, and short usage guidance. This is the panel users open when they want to know “are my glasses ready?” or “what is COGOS doing right now?”
+1. **Home** — the operational dashboard: glasses connection state, scan/connect action, paired glasses discovery, battery, current assistant/session state, and short usage guidance. This is the panel users open when they want to know “are my glasses ready?” or “what is A.D.A doing right now?”
 2. **History** — a recall surface for completed voice interactions. `HistoryStore` already saves each query as `title`, response as `content`, and `createdTime`; the redesigned panel should show recent questions/responses so users can revisit answers that were previously only streamed to the glasses.
 3. **Settings** — grouped configuration for LLM endpoint, voice, display, head-up, and notifications. Keep endpoint/API fields visible because this remains a configurable power-user app.
 
@@ -24,7 +24,7 @@ Design decisions:
 
 - Replace `NavigationView`/hamburger-style `FeaturesView` with a modern `NavigationStack` inside each `TabView` tab (`Home`, `History`, `Settings`).
 - Use system materials/colors (`.background`, `.secondarySystemGroupedBackground`, grouped `List`/`Form`, `Label`, SF Symbols) and larger semantic type styles instead of fixed-size rectangle buttons.
-- Product-facing copy should use `COGOS` and avoid “Claude” branding. Implementation names such as `ClaudeSession` can stay for now; this plan is about user-visible UI language.
+- Product-facing copy should use `A.D.A` and avoid “Claude” branding. Implementation names such as `ClaudeSession` can stay for now; this plan is about user-visible UI language.
 - Represent connection as a prominent status card with actions: scan/connect/disconnect, paired device rows, and battery chips once connected.
 - Remove `BLE Probe` and `Text Transfer` from user navigation rather than gating them.
 - Remove demo/protocol copy from the main UI: e.g. replace "Even AI Demo", "BLE Probe", raw pair/device labels, and raw command language with user-centered language.
@@ -57,12 +57,12 @@ Existing state/services to reuse rather than reimplement:
 ## Steps
 
 - [x] Redesign `ContentView` as a `TabView` with `NavigationStack` tabs for Home, History, and Settings.
-- [x] Rebuild `HomeView` as the COGOS dashboard: connection readiness, scan/connect/disconnect, paired glasses, battery, live assistant state, and quick usage guidance.
+- [x] Rebuild `HomeView` as the A.D.A dashboard: connection readiness, scan/connect/disconnect, paired glasses, battery, live assistant state, and quick usage guidance.
 - [x] Remove `FeaturesView` from primary navigation; do not expose `BleProbeView` or `TextEntryView` in the user UI.
 - [x] Polish `HistoryListView` as the History tab using `HistoryStore.items`: question title, response preview/detail, timestamp, empty state, and optional clear/delete affordance if desired.
 - [x] Keep `SettingsView` as the Settings tab with visible LLM endpoint/API fields plus voice, head-up, display, and notifications access.
 - [x] Refresh `NotificationSettingsView` copy/layout so it explains what forwarding/whitelisting means.
-- [x] Do a final copy pass so user-visible text says `COGOS`/assistant/glasses and not `Claude`, demo, BLE-probe, or raw protocol wording.
+- [x] Do a final copy pass so user-visible text says `A.D.A`/assistant/glasses and not `Claude`, demo, BLE-probe, or raw protocol wording.
 
 ## Verification
 
@@ -81,4 +81,4 @@ Existing state/services to reuse rather than reimplement:
 - History is justified as recall for completed interactions already captured by `HistoryStore`.
 - Remove user navigation to `BLE Probe` and `Text Transfer`.
 - Keep LLM endpoint/API settings visible in Settings.
-- Use `COGOS` in product-facing UI; avoid user-visible “Claude” references, while leaving implementation identifiers alone for this redesign.
+- Use `A.D.A` in product-facing UI; avoid user-visible “Claude” references, while leaving implementation identifiers alone for this redesign.

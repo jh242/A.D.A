@@ -5,7 +5,7 @@ import SwiftAgent
 enum OpenRouterAgentConfiguration {
     static let requestTimeout: TimeInterval = 180
     static let httpReferer = "https://github.com/jh242/COGOS"
-    static let appTitle = "COGOS"
+    static let appTitle = "A.D.A"
 
     /// Base URL whose `/v1/responses` path matches OpenRouter
     /// (`https://openrouter.ai/api/v1/responses`).

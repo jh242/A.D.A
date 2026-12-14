@@ -766,6 +766,7 @@
 				DEVELOPMENT_TEAM = GQNYY47R5M;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = COGOS/Supporting/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "A.D.A";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -873,6 +874,7 @@
 				DEVELOPMENT_TEAM = GQNYY47R5M;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = COGOS/Supporting/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "A.D.A";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

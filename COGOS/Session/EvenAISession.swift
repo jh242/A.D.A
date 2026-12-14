@@ -9,7 +9,7 @@ final class EvenAISession: ObservableObject {
     @Published var isRunning = false
     @Published var isReceivingAudio = false
     @Published var isSyncing = false
-    @Published var dynamicText: String = "Hold the left TouchBar to ask COGOS a question."
+    @Published var dynamicText: String = "Hold the left TouchBar to ask A.D.A a question."
 
     var isScrollViewerActive: Bool { renderer.isScrollViewerActive }
     var isViewerActive: Bool { renderer.isViewerActive }
