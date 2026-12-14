@@ -57,12 +57,18 @@ The news glance still uses a separate cheap chat completion
 (`poolside/laguna-xs-2.1:free` by default) to turn RSS headlines into a
 three-line digest. Without that key it falls back to clipped headlines.
 
+SwiftAgent is the local package at `Packages/SwiftAgent`, vendored from
+SwiftedMind/SwiftAgent 0.8.0 (`48bfda92`) without `SimulatedSession`. That
+target's actor initializer fails a current Xcode Release archive
+(`'nonisolated' on an actor's synchronous initializer is invalid` in
+`SimulationAdapter.swift`). The spoken agent only imports `OpenAISession`.
+
 After adding or changing Swift packages, re-run `xcodegen generate` and
 `./scripts/resolve-spm.sh`, then commit
 `COGOS.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
 Xcode Cloud has automatic resolution disabled, so Archive fails without that pin file.
-Do not “Update to Latest Package Versions” for OpenAI: SwiftAgent still
-uses `Includable` / `ToolChoicePayload`, which MacPaw renamed on `main`.
+Do not “Update to Latest Package Versions” for OpenAI: this SwiftAgent snapshot
+still uses `Includable` / `ToolChoicePayload`, which MacPaw renamed on `main`.
 `resolve-spm.sh` pins OpenAI to the revision SwiftAgent itself resolved.
 Cloud Archive skips Swift macro fingerprint validation entirely
 (`IDESkipMacroFingerprintValidation`) via `ci_scripts/` (post-clone and

@@ -12,8 +12,7 @@ fileGroups:
 
 packages:
   SwiftAgent:
-    url: https://github.com/SwiftedMind/SwiftAgent
-    revision: 48bfda9219a5014c117aff3294e7987e17218a9d
+    path: Packages/SwiftAgent
   SwiftMail:
     url: https://github.com/Cocoanetics/SwiftMail
     exactVersion: 1.11.0

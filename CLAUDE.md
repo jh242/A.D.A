@@ -154,7 +154,7 @@ Keychain. Scheme overrides are `HERMES_API_URL` and `HERMES_API_KEY`.
 ## OpenRouter spoken agent (`COGOS/Agent/`)
 
 Settings can point spoken questions at OpenRouter instead of Hermes. COGOS
-embeds SwiftedMind SwiftAgent (`OpenAISession`) with `store: false` and the
+embeds SwiftedMind SwiftAgent (`OpenAISession`, vendored at `Packages/SwiftAgent` without `SimulatedSession`) with `store: false` and the
 full transcript on every `POST /v1/responses` (OpenRouter is stateless).
 Client tools wrap EventKit / WeatherKit / `NativeLocation` / IMAP mail
 (SwiftMail `IMAPServer`) / OpenRouter web search. The glasses get

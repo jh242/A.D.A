@@ -35,7 +35,7 @@ let package = Package(
         .macOS("26.0"),
     ],
     dependencies: [
-        .package(url: "https://github.com/SwiftedMind/SwiftAgent", revision: "48bfda9219a5014c117aff3294e7987e17218a9d"),
+        .package(path: "PACKAGE_SWIFTAGENT_PATH"),
         .package(url: "https://github.com/Cocoanetics/SwiftMail", exact: "1.11.0"),
     ],
     targets: [
@@ -49,6 +49,13 @@ let package = Package(
     ]
 )
 EOF
+
+python3 - "$tmp/Package.swift" "$ROOT/Packages/SwiftAgent" <<'PY'
+import pathlib, sys
+path, agent = sys.argv[1:]
+file = pathlib.Path(path)
+file.write_text(file.read_text().replace("PACKAGE_SWIFTAGENT_PATH", agent))
+PY
 
 (
   cd "$tmp"

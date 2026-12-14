@@ -20,7 +20,9 @@ xcuserdata/
 # Swift Package Manager
 .swiftpm/
 .build/
-Packages/
+# Dependency checkouts. The vendored SwiftAgent package is source, not a checkout.
+Packages/*
+!Packages/SwiftAgent/
 Package.resolved
 # Xcode Cloud needs this pin file; automatic resolution is disabled.
 !COGOS.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved

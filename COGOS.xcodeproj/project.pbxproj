@@ -613,7 +613,7 @@
 			mainGroup = 20870FF9F0D3A867526F309C;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				39EF18F1089B4E24652BF04E /* XCRemoteSwiftPackageReference "SwiftAgent" */,
+				39EF18F1089B4E24652BF04E /* XCLocalSwiftPackageReference "Packages/SwiftAgent" */,
 				10ABEF455FE0065975ED16C7 /* XCRemoteSwiftPackageReference "SwiftMail" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -996,6 +996,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		39EF18F1089B4E24652BF04E /* XCLocalSwiftPackageReference "Packages/SwiftAgent" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SwiftAgent;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		10ABEF455FE0065975ED16C7 /* XCRemoteSwiftPackageReference "SwiftMail" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -1005,20 +1012,12 @@
 				version = 1.11.0;
 			};
 		};
-		39EF18F1089B4E24652BF04E /* XCRemoteSwiftPackageReference "SwiftAgent" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/SwiftedMind/SwiftAgent";
-			requirement = {
-				kind = revision;
-				revision = 48bfda9219a5014c117aff3294e7987e17218a9d;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		0E33214ADD8FD3F4F27048A7 /* OpenAISession */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 39EF18F1089B4E24652BF04E /* XCRemoteSwiftPackageReference "SwiftAgent" */;
+			package = 39EF18F1089B4E24652BF04E /* XCLocalSwiftPackageReference "Packages/SwiftAgent" */;
 			productName = OpenAISession;
 		};
 		D021608859A23360D4412ADF /* SwiftMail */ = {
