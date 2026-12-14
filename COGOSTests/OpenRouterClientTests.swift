@@ -38,7 +38,7 @@ final class OpenRouterClientTests: XCTestCase {
         XCTAssertEqual(request.url?.absoluteString, "https://openrouter.ai/api/v1/chat/completions")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
         XCTAssertEqual(request.value(forHTTPHeaderField: "HTTP-Referer"), "https://github.com/jh242/COGOS")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "COGOS")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "A.D.A")
 
         let bodyData = try XCTUnwrap(requestBox.getBody())
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])

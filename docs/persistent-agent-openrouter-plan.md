@@ -1,4 +1,4 @@
-# Persistent Agent Refactor Plan: OpenRouter-first COGOS
+# Persistent Agent Refactor Plan: OpenRouter-first A.D.A
 
 > Superseded by the Hermes thin-client architecture. Local agent runtime,
 > memory, prompting, and tools have been removed; Hermes now owns them on the
@@ -6,7 +6,7 @@
 
 This document defines the planned refactor from the current `EvenAISession` chat orchestrator into a persistent, OpenRouter-optimized wearable agent runtime.
 
-The goal is not to introduce a generic agent framework. The goal is to make COGOS stateful, tool-capable, persistent across launches, and tuned for Even Realities G1 display constraints while preserving the app's OpenAI-compatible endpoint story.
+The goal is not to introduce a generic agent framework. The goal is to make A.D.A stateful, tool-capable, persistent across launches, and tuned for Even Realities G1 display constraints while preserving the app's OpenAI-compatible endpoint story.
 
 ## Current state
 
@@ -28,7 +28,7 @@ Pre-Phase 3, `ChatCompletionsClient` targeted OpenAI-compatible `/v1/chat/comple
 
 ## Target architecture
 
-COGOS should own the agent runtime.
+A.D.A should own the agent runtime.
 
 OpenRouter should be the primary production backend.
 
@@ -55,7 +55,7 @@ G1 gestures / voice / app events
 
 ## Design principles
 
-### COGOS owns persistence
+### A.D.A owns persistence
 
 Provider sessions are not the source of truth. The app owns:
 

@@ -20,7 +20,7 @@ enum ToggleState: String, AppEnum {
 struct SetSilentModeIntent: AppIntent {
     static let title: LocalizedStringResource = "Set Silent Mode"
     static let description = IntentDescription(
-        "Turn COGOS silent mode on or off. While on, the glasses long-press gesture won't start an AI session."
+        "Turn A.D.A silent mode on or off. While on, the glasses long-press gesture won't start an AI session."
     )
     static let openAppWhenRun = false
 
@@ -45,8 +45,8 @@ struct SetSilentModeIntent: AppIntent {
         // Only blocks new sessions; a capture already in progress finishes.
         settings.silentMode = state.isOn
         return .result(dialog: state.isOn
-            ? "COGOS silent mode is on."
-            : "COGOS silent mode is off.")
+            ? "A.D.A silent mode is on."
+            : "A.D.A silent mode is off.")
     }
 }
 
@@ -84,8 +84,8 @@ struct SetAutoBrightnessIntent: AppIntent {
             auto: settings.autoBrightness
         )
         return .result(dialog: state.isOn
-            ? "COGOS auto brightness is on."
-            : "COGOS auto brightness is off.")
+            ? "A.D.A auto brightness is on."
+            : "A.D.A auto brightness is off.")
     }
 }
 

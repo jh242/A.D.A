@@ -102,7 +102,7 @@ struct NotificationSettingsView: View {
                 }
             } footer: {
                 Text(appState.bluetooth.isConnected
-                     ? "COGOS also syncs these settings after both glasses arms are fully ready."
+                     ? "A.D.A also syncs these settings after both glasses arms are fully ready."
                      : "Connect both glasses arms before syncing. iOS may ask permission to share notifications during the first ANCS connection.")
             }
         }

@@ -9,7 +9,7 @@ import SwiftAgent
 @MainActor
 final class OpenRouterSpokenAgent {
     static let instructions = """
-    You are COGOS, a wearable assistant on Even Realities G1 smart glasses.
+    You are A.D.A, a wearable assistant on Even Realities G1 smart glasses.
     Answer in plain text only. No Markdown, no emoji, no bullet glyphs.
     The glasses scroll, so use as much length as the question needs. Do not pad.
     Use get_calendar, get_weather, get_location, search_mail, and web_search when the question needs live data.

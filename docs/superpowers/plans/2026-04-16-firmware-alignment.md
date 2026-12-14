@@ -30,8 +30,8 @@ capture open decisions.
 - [ ] **#2 NCS notification passthrough** — **blocked on iOS capability.**
       Third-party apps cannot read other apps' notifications without MDM or
       jailbreak. A Notification Service Extension only touches pushes sent to
-      COGOS itself. Revisit only if we find a product use for forwarding
-      COGOS's own notifications, otherwise defer indefinitely.
+      A.D.A itself. Revisit only if we find a product use for forwarding
+      A.D.A's own notifications, otherwise defer indefinitely.
 - [ ] **#5 expose additional settings** — plan together (UI scope). No
       blockers; waiting on #1 to land so we don't design around a doomed
       glance surface.
@@ -112,7 +112,7 @@ What this means:
 - `NotificationWhitelist` (`0x04`) is already in the codebase and is used
   by the *firmware's* NCS consumer — unrelated to our ability to feed it.
 
-**Recommendation:** park this item. If COGOS later sends its own push
+**Recommendation:** park this item. If A.D.A later sends its own push
 notifications to itself (e.g. relay-status alerts), we can forward those
 — but mirror-our-own-pushes is a tiny surface and doesn't justify the
 `UNUserNotificationCenterDelegate` plumbing yet.

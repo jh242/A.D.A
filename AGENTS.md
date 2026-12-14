@@ -1,4 +1,4 @@
-# AGENTS.md — COGOS (Codex On Glass OS)
+# AGENTS.md — A.D.A (Autonomous Displayed Agent)
 
 This file gives Codex the context it needs to work effectively in this repo.
 
@@ -6,7 +6,7 @@ This file gives Codex the context it needs to work effectively in this repo.
 
 ## What this project is
 
-An **iOS-only** Swift / SwiftUI app that turns **Even Realities G1 smart
+**A.D.A** (Autonomous Displayed Agent) is an **iOS-only** Swift / SwiftUI app that turns **Even Realities G1 smart
 glasses** into a wearable AI terminal. The phone connects to the glasses
 over dual BLE (one connection per arm), streams LC3 audio from the glasses
 microphone, transcribes speech via the native iOS Speech framework, and
@@ -15,7 +15,7 @@ SwiftAgent loop over OpenRouter. Replies stream (Hermes) or land as a
 finished page (OpenRouter) on the glasses waveguide via the firmware-native
 0x54 TEXT command.
 
-Pure Swift / SwiftUI. iOS 26+. Bundle ID: `com.jackhu.cogos`.
+Pure Swift / SwiftUI. iOS 26+. Bundle ID: `com.jackhu.cogos`. The user-facing name is A.D.A. The Xcode project, target, scheme, module, `ci_scripts`, and Xcode Cloud workflow names stay `COGOS`.
 
 ---
 
@@ -159,7 +159,7 @@ Keychain. Scheme overrides are `HERMES_API_URL` and `HERMES_API_KEY`.
 ## OpenRouter spoken agent (`COGOS/Agent/`)
 
 Settings can point spoken questions at OpenRouter instead of Hermes. COGOS
-embeds SwiftedMind SwiftAgent (`OpenAISession`) with `store: false` and the
+embeds SwiftedMind SwiftAgent (`OpenAISession`, vendored at `Packages/SwiftAgent` without `SimulatedSession`) with `store: false` and the
 full transcript on every `POST /v1/responses` (OpenRouter is stateless).
 Client tools wrap EventKit / WeatherKit / `NativeLocation` / IMAP mail
 (SwiftMail `IMAPServer`) / OpenRouter web search. The glasses get
@@ -199,6 +199,10 @@ create one in Xcode, drag in `COGOS/`, set the bridging header
 (`COGOS/Supporting/COGOS-Bridging-Header.h`), use
 `COGOS/Supporting/Info.plist`, and enable Background Modes → Uses Bluetooth
 LE accessories. Requires a physical iOS device (BLE cannot be simulated).
+
+## Releasing
+
+TestFlight and App Store Connect builds from a Mac, with no manual Xcode sign-in, are documented in [`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Key files to read before making changes
 

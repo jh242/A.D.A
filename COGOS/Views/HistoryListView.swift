@@ -47,7 +47,7 @@ struct HistoryListView: View {
         ContentUnavailableView {
             Label("No History Yet", systemImage: "clock.arrow.circlepath")
         } description: {
-            Text("Ask COGOS a question from your glasses. Completed responses will appear here so you can revisit them later.")
+            Text("Ask A.D.A a question from your glasses. Completed responses will appear here so you can revisit them later.")
         }
     }
 }

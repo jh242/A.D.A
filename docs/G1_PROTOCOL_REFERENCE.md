@@ -1,7 +1,7 @@
 # G1 BLE Protocol — Reference
 
 Comprehensive reference for the Even Realities G1 BLE protocol: byte codes,
-wire layouts, firmware capabilities, and what COGOS currently uses vs.
+wire layouts, firmware capabilities, and what A.D.A currently uses vs.
 ignores. Compiled from the Gadgetbridge reverse-engineered driver
 (`G1Constants.java`, PR #4553), the MentraOS Android driver, the Even
 Realities EvenDemoApp, and live PacketLogger captures of the official
@@ -69,7 +69,7 @@ The glasses are dual-BLE and require a specific dance at connect time.
    - Sync calendar events
 
 Gadgetbridge sends a heartbeat every 8 s with a 25 s target and 10 s jitter
-budget. COGOS matches at 8 s.
+budget. A.D.A matches at 8 s.
 
 ---
 
@@ -115,7 +115,7 @@ Everything else in the [Command ID](#command-id-app--glasses) table is a top-lev
 | `0x22` | `STATUS_GET` | |
 | `0x23` | `SYSTEM_CONTROL` | Has sub-commands |
 | `0x24` | `TELEPROMPTER_SUSPEND` | |
-| `0x25` | `TELEPROMPTER_POSITION_SET` / `HEARTBEAT` | Gadgetbridge names this `TELEPROMPTER_POSITION_SET`; EvenDemoApp (and our COGOS `Proto.sendHeartBeat`) uses the same byte as a heartbeat with payload `[length_lo, length_hi, seq, 0x04, seq]`. The Even Realities iOS app does **not** send `0x25` at all — it keeps the link alive via the ~5 s full dashboard re-push (`0x06 0x06` → `0x06 0x01` → `0x06 0x03` → `0x22 0x05`). Firmware appears to accept both strategies. |
+| `0x25` | `TELEPROMPTER_POSITION_SET` / `HEARTBEAT` | Gadgetbridge names this `TELEPROMPTER_POSITION_SET`; EvenDemoApp (and our A.D.A `Proto.sendHeartBeat`) uses the same byte as a heartbeat with payload `[length_lo, length_hi, seq, 0x04, seq]`. The Even Realities iOS app does **not** send `0x25` at all — it keeps the link alive via the ~5 s full dashboard re-push (`0x06 0x06` → `0x06 0x01` → `0x06 0x03` → `0x22 0x05`). Firmware appears to accept both strategies. |
 | `0x26` | `HARDWARE_SET` | Has sub-commands |
 | `0x27` | `WEAR_DETECTION_SET` | |
 | `0x29` | `BRIGHTNESS_GET` | |
@@ -168,7 +168,7 @@ expects `0xC9` at byte `[1]` will misclassify these as failures — the
 correct check is "did we get any response?" (and optionally, does it echo
 the command byte at `[0]`).
 
-Pinned 2026-04-18 via COGOS live captures after the dashboard-migration work.
+Pinned 2026-04-18 via A.D.A live captures after the dashboard-migration work.
 
 ---
 
@@ -697,7 +697,7 @@ Tells firmware the upload is done.
 
 ## Built-in apps (firmware-native)
 
-These are full features the glasses can run themselves. COGOS currently
+These are full features the glasses can run themselves. A.D.A currently
 doesn't use any of them — listed for future reference.
 
 | Command | Byte | Notes |
@@ -831,7 +831,7 @@ Parsed from glasses serial number (`S100 LAA` etc.):
 
 ---
 
-## What COGOS currently ignores
+## What A.D.A currently ignores
 
 Things the firmware reports that we don't yet use:
 
@@ -842,7 +842,7 @@ Things the firmware reports that we don't yet use:
 - **Dashboard show/close** (`0xF5 0x1E`/`0x1F`) — distinct from generic double-tap
 - **Debug log stream** (`0xF4`) — full-text firmware logs
 
-Things the firmware can do that COGOS currently does phone-side:
+Things the firmware can do that A.D.A currently does phone-side:
 
 - Dashboard panes (time/weather/calendar/stocks/news/map) — the
   firmware-dashboard migration plan is retiring our bitmap in favor of

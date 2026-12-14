@@ -1,7 +1,7 @@
 import Foundation
 import UserNotifications
 
-/// Pulls recent notifications delivered to COGOS itself.
+/// Pulls recent notifications delivered to A.D.A itself.
 ///
 /// `UNUserNotificationCenter` cannot read another app's notifications. Phone
 /// notifications reach the glasses directly through ANCS instead; this source

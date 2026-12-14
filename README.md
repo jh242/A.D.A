@@ -1,8 +1,8 @@
-# COGOS — Claude On Glass OS
+# A.D.A — Autonomous Displayed Agent
 
 **A hands-free AI assistant that lives on your face.**
 
-COGOS turns [Even Realities G1](https://www.evenrealities.com/g1) smart glasses into a wearable AI terminal: speak naturally, and watch the reply stream onto the lens in front of your eye. No phone out of pocket, no wake screen, no app switching.
+A.D.A (Autonomous Displayed Agent; formerly COGOS) turns [Even Realities G1](https://www.evenrealities.com/g1) smart glasses into a wearable AI terminal: speak naturally, and watch the reply stream onto the lens in front of your eye. No phone out of pocket, no wake screen, no app switching.
 
 <!-- DEMO GIF HERE — 15–30s of: speak a question → text streaming onto the waveguide.
      This single asset does more work than everything below it. -->
@@ -15,7 +15,7 @@ COGOS turns [Even Realities G1](https://www.evenrealities.com/g1) smart glasses 
 
 ## Why
 
-Smart glasses shipped with firmware built for notifications. The interesting product is an ambient AI you talk to while walking — so COGOS is my own harness for that loop: audio in, tokens out, rendered on glass. The core design problem isn't the plumbing; it's making AI output *glanceable* on a display that fits a dozen words.
+Smart glasses shipped with firmware built for notifications. The interesting product is an ambient AI you talk to while walking — so A.D.A is my own harness for that loop: audio in, tokens out, rendered on glass. The core design problem isn't the plumbing; it's making AI output *glanceable* on a display that fits a dozen words.
 
 ## How it works
 
@@ -32,11 +32,13 @@ waveguide display ◀──0x54 TEXT cmd── streamed ◀──Hermes Agent
 - Replies streamed to the display using the firmware-native `0x54` TEXT command
 - Weather via Apple WeatherKit (entitlement required); news via Google News RSS, digested by a cheap OpenRouter model to fit the line budget
 
-Pure Swift / SwiftUI. iOS 26+. Bundle ID: `com.jackhu.cogos`. Built almost entirely through agentic coding (Claude), with architecture and product direction by me — see `docs/` for design docs and migration plans.
+Pure Swift / SwiftUI. iOS 26+. Bundle ID: `com.jackhu.cogos`. The home-screen name is A.D.A. The Xcode project, target, scheme, and module stay `COGOS` so signing and Xcode Cloud keep working. Built almost entirely through agentic coding (Claude), with architecture and product direction by me — see `docs/` for design docs and migration plans.
 
 ## Getting started
 
 See [`COGOS/README.md`](COGOS/README.md) for Xcode project setup. The `.xcodeproj` is regenerated from `project.yml` via [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+TestFlight and App Store Connect builds, using the shared API key and no manual Xcode sign-in, are in [`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Hermes Agent
 

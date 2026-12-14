@@ -48,7 +48,7 @@ struct HomeView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("COGOS")
+                Text("A.D.A")
                     .font(.largeTitle.weight(.bold))
                 Text(connectionDescription)
                     .font(.body)
@@ -118,7 +118,7 @@ struct HomeView: View {
     private var discoveryPanel: some View {
         HomeSection(
             title: "Available Glasses",
-            subtitle: bluetooth.pairedDevices.isEmpty ? "COGOS is looking for a matched left and right arm." : "Choose a pair to connect.",
+            subtitle: bluetooth.pairedDevices.isEmpty ? "A.D.A is looking for a matched left and right arm." : "Choose a pair to connect.",
             systemImage: "antenna.radiowaves.left.and.right"
         ) {
             if bluetooth.pairedDevices.isEmpty {
@@ -226,8 +226,8 @@ struct HomeView: View {
     private var gestureGuidePanel: some View {
         HomeSection(title: "Gesture Guide", subtitle: "Use the glasses without opening your phone.", systemImage: "hand.tap") {
             VStack(spacing: 14) {
-                InstructionRow(systemImage: "hand.point.up.left.fill", title: "Hold", detail: "Ask COGOS a question from the left TouchBar.")
-                InstructionRow(systemImage: "pause.circle.fill", title: "Pause", detail: "COGOS sends after a short silence, or when you release.")
+                InstructionRow(systemImage: "hand.point.up.left.fill", title: "Hold", detail: "Ask A.D.A a question from the left TouchBar.")
+                InstructionRow(systemImage: "pause.circle.fill", title: "Pause", detail: "A.D.A sends after a short silence, or when you release.")
                 InstructionRow(systemImage: "arrow.up.and.down.text.horizontal", title: "Tap", detail: "Scroll longer responses on the glasses display.")
             }
         }
@@ -242,9 +242,9 @@ struct HomeView: View {
     private var connectionDescription: String {
         switch bluetooth.connectionState {
         case .disconnected:
-            return "Connect your G1 glasses to start using the COGOS assistant."
+            return "Connect your G1 glasses to start using the A.D.A assistant."
         case .scanning:
-            return "Keep your glasses nearby while COGOS finds the left and right arms."
+            return "Keep your glasses nearby while A.D.A finds the left and right arms."
         case .connecting:
             return "Setting up both arms and preparing the display."
         case .connected(let name):

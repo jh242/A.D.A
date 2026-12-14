@@ -9,7 +9,7 @@ notifications) as a firmware Quick Note.
 **Guiding principle:** stay as close to the stock firmware workflow as
 possible — just with our own models. Don't fight firmware gestures, don't
 reinvent firmware surfaces, don't run the Even mobile app in parallel.
-COGOS's value-add is Claude + our own data sources, not a re-skinned UX.
+A.D.A's value-add is Claude + our own data sources, not a re-skinned UX.
 
 ## Why
 
