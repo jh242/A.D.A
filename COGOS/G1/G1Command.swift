@@ -230,6 +230,16 @@ enum G1StereoEyeMask: String, Sendable, Equatable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Physical BMP raster size sent over `0x15` → `0x20` → `0x16`.
+/// Per `src/gui/gui.h:16-19`, `src/gui/gui.c:1307-1327`, and `src/notify/demo_image.c:18, 83`,
+/// the firmware framebuffer is `640×200` and stock UI places the `576×136` window at `(32, 32)`.
+enum G1BMPFrameMode: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case fullPanel640x200 = "640×200 Panel (32,32)"
+    case legacyWindow576x136 = "576×136 Raw (0,0)"
+
+    var id: String { rawValue }
+}
+
 /// Per-arm result & phase timing snapshot for a mono or stereoscopic BMP upload.
 struct G1StereoUploadReport: Sendable, Equatable {
     let strategy: G1StereoUploadStrategy

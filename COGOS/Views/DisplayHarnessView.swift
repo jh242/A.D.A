@@ -5,6 +5,9 @@ struct DisplayHarnessView: View {
     @Environment(G1DisplayController.self) private var display
 
     @State private var invertBMP = false
+    @State private var frameMode: G1BMPFrameMode = .fullPanel640x200
+    @State private var panelOriginY: Int = G1CanvasRenderer.defaultSafeOriginY
+    @State private var postFinishDelayMs: Int = 200
     @State private var customStatusDetail = "Zero-polling v1.66 stack ready."
     @State private var navX: Int = 200
     @State private var navY: Int = 18
@@ -46,6 +49,15 @@ struct DisplayHarnessView: View {
         .navigationTitle("2D Surfaces Lab")
     }
 
+    private var previewAspectRatio: CGFloat {
+        if let cgImage = display.lastPreviewImage, cgImage.height > 0 {
+            return CGFloat(cgImage.width) / CGFloat(cgImage.height)
+        }
+        return frameMode == .fullPanel640x200
+            ? CGFloat(G1CanvasRenderer.panelWidth) / CGFloat(G1CanvasRenderer.panelHeight)
+            : CGFloat(G1CanvasRenderer.width) / CGFloat(G1CanvasRenderer.height)
+    }
+
     private var previewSection: some View {
         Section {
             ZStack {
@@ -54,10 +66,7 @@ struct DisplayHarnessView: View {
                     Image(decorative: cgImage, scale: 1.0)
                         .interpolation(.none)
                         .resizable()
-                        .aspectRatio(
-                            CGFloat(G1CanvasRenderer.width) / CGFloat(G1CanvasRenderer.height),
-                            contentMode: .fit
-                        )
+                        .aspectRatio(previewAspectRatio, contentMode: .fit)
                         .colorMultiply(Color(red: 0.25, green: 1.0, blue: 0.35))
                 } else {
                     Text("No frame rendered yet")
@@ -65,15 +74,16 @@ struct DisplayHarnessView: View {
                         .foregroundStyle(.green.opacity(0.6))
                 }
             }
-            .aspectRatio(
-                CGFloat(G1CanvasRenderer.width) / CGFloat(G1CanvasRenderer.height),
-                contentMode: .fit
-            )
+            .aspectRatio(previewAspectRatio, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
         } header: {
             HStack {
-                Text("576×136 Preview")
+                if let cgImage = display.lastPreviewImage {
+                    Text("\(cgImage.width)×\(cgImage.height) Preview")
+                } else {
+                    Text("BMP Preview")
+                }
                 Spacer()
                 if let pct = display.lastPreviewLitPercent {
                     Text(String(format: "%.1f%% lit", pct))
@@ -82,18 +92,50 @@ struct DisplayHarnessView: View {
                 }
             }
         } footer: {
-            Text("Exact 1-bpp monochrome raster sent over 0x15. Target <15–20% lit pixels to eliminate waveguide bloom and minimize JBD013VGA current.")
+            Text("Firmware framebuffer is 640×200 (16,062 B). Embedding the 576×136 canvas at (32, 32) matches stock UI and avoids top cutoff. Target <15–20% lit pixels.")
         }
     }
 
     private var bmpSection: some View {
         Section("Custom 1-bpp BMP (0x15 / 0x20 / 0x16)") {
             TextField("HUD card message", text: $customStatusDetail)
+            Picker("BMP Frame", selection: $frameMode) {
+                ForEach(G1BMPFrameMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            if frameMode == .fullPanel640x200 {
+                Stepper("Top Y Offset: \(panelOriginY) px", value: $panelOriginY, in: 0...64, step: 4)
+            }
+            Stepper("Post-0x20 Settle: \(postFinishDelayMs) ms", value: $postFinishDelayMs, in: 0...400, step: 25)
             Toggle("Invert BMP Polarity", isOn: $invertBMP)
 
             Button {
+                Task {
+                    await display.showFullPanelRuler(
+                        invert: invertBMP,
+                        interChunkDelayMs: 4,
+                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                    )
+                }
+            } label: {
+                Label("Send 640×200 X/Y Pixel Ruler Card", systemImage: "ruler")
+                    .fontWeight(.semibold)
+            }
+            .disabled(display.isBusy)
+
+            Button {
                 let card = makeHUDCard()
-                Task { await display.showCustomView(card, invert: invertBMP) }
+                Task {
+                    await display.showCustomView(
+                        card,
+                        invert: invertBMP,
+                        frameMode: frameMode,
+                        originY: panelOriginY,
+                        interChunkDelayMs: 4,
+                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                    )
+                }
             } label: {
                 Label("Send Custom HUD Card (Parallel L‖R)", systemImage: "rectangle.and.text.magnifyingglass")
             }
@@ -105,7 +147,11 @@ struct DisplayHarnessView: View {
                     await display.showPreToastThenCustomView(
                         toast: "A.D.A · Loading rich HUD card…",
                         view: card,
-                        invert: invertBMP
+                        invert: invertBMP,
+                        frameMode: frameMode,
+                        originY: panelOriginY,
+                        interChunkDelayMs: 4,
+                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
                     )
                 }
             } label: {
@@ -114,7 +160,16 @@ struct DisplayHarnessView: View {
             .disabled(display.isBusy || !session.connectionState.isConnected)
 
             Button {
-                Task { await display.showCustomView(PixelAlignmentCard(), invert: invertBMP) }
+                Task {
+                    await display.showCustomView(
+                        PixelAlignmentCard(),
+                        invert: invertBMP,
+                        frameMode: frameMode,
+                        originY: panelOriginY,
+                        interChunkDelayMs: 4,
+                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                    )
+                }
             } label: {
                 Label("Send 576×136 Alignment Card", systemImage: "viewfinder")
             }

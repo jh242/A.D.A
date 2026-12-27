@@ -1008,21 +1008,26 @@ actor G1CommandQueue {
     @discardableResult
     func sendBMP(
         _ sequence: G1PacketCodec.BMPUploadSequence,
-        interChunkDelayMs: UInt64 = 2
+        interChunkDelayMs: UInt64 = 4,
+        postFinishDelayMs: UInt64 = 200
     ) async -> Bool {
         let report = await sendStereoBMP(
             left: sequence,
             right: sequence,
             strategy: .parallel,
-            interChunkDelayMs: interChunkDelayMs
+            interChunkDelayMs: interChunkDelayMs,
+            postFinishDelayMs: postFinishDelayMs
         )
         return report.succeeded
     }
 
-    /// Streams independent per-eye `0x15` → `0x20` → `0x16` BMP sequences to Left (`_L_`)
+    /// Streams independent per-eye `0x15` → `0x20` → (settle) → `0x16` BMP sequences to Left (`_L_`)
     /// and Right (`_R_`) arms.
     ///
-    /// Per `file_storage.c:229-237` and `ui_even_ai.c:185-192`:
+    /// Per `ble_proto.c:2847-2883`, `file_storage.c:229-237`, and `ui_even_ai.c:185-192`:
+    /// - `0x20` ACKs immediately when enqueued, *before* `storage_commit_thread` finishes flashing
+    ///   the final 4 KB sector and computing `LAST_FILE_CRC`. Waiting `postFinishDelayMs` lets `0x16`
+    ///   validate the finalized CRC cleanly (`ACK 0xC9` instead of `ERR 0xCA`).
     /// - Each arm validates `0x16` against its own local `LAST_FILE_CRC` (`left.crc32` vs `right.crc32`).
     /// - Left sets `dash_buf->type = 0x0c` and Right sets `0x0d`; ESB frame-sync advances both
     ///   to `0x0e` (`14`) so both micro-LED panels refresh on the same ESB tick.
@@ -1030,7 +1035,8 @@ actor G1CommandQueue {
         left: G1PacketCodec.BMPUploadSequence,
         right: G1PacketCodec.BMPUploadSequence,
         strategy: G1StereoUploadStrategy = .parallel,
-        interChunkDelayMs: UInt64 = 2,
+        interChunkDelayMs: UInt64 = 4,
+        postFinishDelayMs: UInt64 = 200,
         encodeMs: Int = 0
     ) async -> G1StereoUploadReport {
         let start = Date()
@@ -1061,9 +1067,12 @@ actor G1CommandQueue {
                 finishAckMs = Int(Date().timeIntervalSince(tFin) * 1000)
 
                 if lf && rf {
+                    if postFinishDelayMs > 0 {
+                        try? await Task.sleep(for: .milliseconds(postFinishDelayMs))
+                    }
                     let tShow = Date()
-                    async let lShow = sendArmStep(left.show, arm: .left, timeout: .seconds(2))
-                    async let rShow = sendArmStep(right.show, arm: .right, timeout: .seconds(2))
+                    async let lShow = sendArmStep(left.show, arm: .left, timeout: .seconds(3))
+                    async let rShow = sendArmStep(right.show, arm: .right, timeout: .seconds(3))
                     let (ls, rs) = await (lShow, rShow)
                     showAckMs = Int(Date().timeIntervalSince(tShow) * 1000)
                     leftOK = ls
@@ -1089,9 +1098,12 @@ actor G1CommandQueue {
             let rf = rc ? await sendArmStep(right.finish, arm: .right, timeout: .seconds(2)) : false
             finishAckMs = Int(Date().timeIntervalSince(tFin) * 1000)
 
+            if postFinishDelayMs > 0 && (lf || rf) {
+                try? await Task.sleep(for: .milliseconds(postFinishDelayMs))
+            }
             let tShow = Date()
-            let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(2)) : false
-            let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(2)) : false
+            let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(3)) : false
+            let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(3)) : false
             showAckMs = Int(Date().timeIntervalSince(tShow) * 1000)
             leftOK = ls
             rightOK = rs
@@ -1108,16 +1120,24 @@ actor G1CommandQueue {
             let lf = lc ? await sendArmStep(left.finish, arm: .left, timeout: .seconds(2)) : false
             finishAckMs = Int(Date().timeIntervalSince(tFin) * 1000)
 
+            if postFinishDelayMs > 0 && (rf || lf) {
+                try? await Task.sleep(for: .milliseconds(postFinishDelayMs))
+            }
             let tShow = Date()
-            let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(2)) : false
-            let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(2)) : false
+            let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(3)) : false
+            let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(3)) : false
             showAckMs = Int(Date().timeIntervalSince(tShow) * 1000)
             leftOK = ls
             rightOK = rs
 
         case .rawLeftOnly:
             bytesTransferred = leftBytes
-            let res = await uploadSingleArmTimed(left, arm: .left, interChunkDelayMs: interChunkDelayMs)
+            let res = await uploadSingleArmTimed(
+                left,
+                arm: .left,
+                interChunkDelayMs: interChunkDelayMs,
+                postFinishDelayMs: postFinishDelayMs
+            )
             streamMs = res.streamMs
             finishAckMs = res.finishAckMs
             showAckMs = res.showAckMs
@@ -1126,7 +1146,12 @@ actor G1CommandQueue {
 
         case .rawRightOnly:
             bytesTransferred = rightBytes
-            let res = await uploadSingleArmTimed(right, arm: .right, interChunkDelayMs: interChunkDelayMs)
+            let res = await uploadSingleArmTimed(
+                right,
+                arm: .right,
+                interChunkDelayMs: interChunkDelayMs,
+                postFinishDelayMs: postFinishDelayMs
+            )
             streamMs = res.streamMs
             finishAckMs = res.finishAckMs
             showAckMs = res.showAckMs
@@ -1156,7 +1181,8 @@ actor G1CommandQueue {
     private func uploadSingleArmTimed(
         _ sequence: G1PacketCodec.BMPUploadSequence,
         arm: G1Arm,
-        interChunkDelayMs: UInt64
+        interChunkDelayMs: UInt64,
+        postFinishDelayMs: UInt64
     ) async -> (ok: Bool, streamMs: Int, finishAckMs: Int, showAckMs: Int) {
         let tStream = Date()
         let cOK = await streamChunks(sequence.chunks, to: arm, interChunkDelayMs: interChunkDelayMs)
@@ -1168,8 +1194,11 @@ actor G1CommandQueue {
         let fMs = Int(Date().timeIntervalSince(tFin) * 1000)
         guard fOK else { return (false, sMs, fMs, 0) }
 
+        if postFinishDelayMs > 0 {
+            try? await Task.sleep(for: .milliseconds(postFinishDelayMs))
+        }
         let tShow = Date()
-        let shOK = await sendArmStep(sequence.show, arm: arm, timeout: .seconds(2))
+        let shOK = await sendArmStep(sequence.show, arm: arm, timeout: .seconds(3))
         let shMs = Int(Date().timeIntervalSince(tShow) * 1000)
         return (shOK, sMs, fMs, shMs)
     }

@@ -143,4 +143,57 @@ final class G1CanvasRendererTests: XCTestCase {
             XCTAssertNotNil(G1StereoRenderer.makeAnaglyphCGImage(from: pair))
         }
     }
+
+    func testEncodePanelBMPEmbeds576x136AtSafe32x32Inside640x200() {
+        var logical = [UInt8](repeating: 0, count: G1CanvasRenderer.width * G1CanvasRenderer.height)
+        // Light the top-left pixel (0, 0) of the 576×136 logical canvas.
+        logical[0] = 255
+
+        let bmp = G1CanvasRenderer.encodePanelBMP(from576x136: logical)
+        XCTAssertEqual(bmp.count, 16_062)
+
+        let fileSize = bmp.subdata(in: 2..<6).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        let offBits = bmp.subdata(in: 10..<14).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        let width = bmp.subdata(in: 18..<22).withUnsafeBytes { $0.load(as: Int32.self).littleEndian }
+        let height = bmp.subdata(in: 22..<26).withUnsafeBytes { $0.load(as: Int32.self).littleEndian }
+        let imageSize = bmp.subdata(in: 34..<38).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+
+        XCTAssertEqual(fileSize, 16_062)
+        XCTAssertEqual(offBits, 62)
+        XCTAssertEqual(width, 640)
+        XCTAssertEqual(height, 200)
+        XCTAssertEqual(imageSize, 16_000)
+
+        let pixelBytes = bmp.subdata(in: 62..<bmp.count)
+        // Top row y=0 (BMP row 199) must stay completely dark (0xFF).
+        let bmpRowTop = (200 - 1 - 0) * 80
+        XCTAssertTrue(pixelBytes[bmpRowTop..<(bmpRowTop + 80)].allSatisfy { $0 == 0xFF })
+
+        // Logical (0, 0) lands at panel (32, 32): BMP row = 199 - 32 = 167, byte = 32 / 8 = 4, MSB lit (0x7F).
+        let bmpRow32 = (200 - 1 - 32) * 80
+        XCTAssertEqual(pixelBytes[bmpRow32 + 0], 0xFF) // left 32 px margin dark
+        XCTAssertEqual(pixelBytes[bmpRow32 + 4], 0x7F) // bit 7 cleared (lit)
+    }
+
+    func testFullPanelRulerEncodesCleanlyWithinAntiBloomBudget() {
+        let pixels = G1CanvasRenderer.makeFullPanelRulerPixels()
+        XCTAssertEqual(pixels.count, 640 * 200)
+
+        let litPct = G1CanvasRenderer.litPixelPercent(grayscaleTopDown: pixels)
+        XCTAssertGreaterThan(litPct, 1.0)
+        XCTAssertLessThan(litPct, 20.0)
+
+        let bmp = G1CanvasRenderer.encodeBMP(
+            grayscaleTopDown: pixels,
+            width: G1CanvasRenderer.panelWidth,
+            height: G1CanvasRenderer.panelHeight
+        )
+        XCTAssertEqual(bmp.count, 16_062)
+
+        let seq = G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: 182)
+        XCTAssertLessThan(seq.chunks.count, 255)
+        XCTAssertNotNil(
+            G1CanvasRenderer.makeMonochromeCGImage(grayscaleTopDown: pixels, width: 640, height: 200)
+        )
+    }
 }

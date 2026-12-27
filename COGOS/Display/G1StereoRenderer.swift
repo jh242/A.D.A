@@ -10,6 +10,9 @@ import CoreGraphics
 ///   Left eye shifts **left (`-|d|` px)**, Right eye shifts **right (`+|d|` px)**.
 /// - `flipDepthSign` inverts L/R shifts so optical prism polarity can be A/B-verified live.
 struct G1StereoCalibration: Sendable, Equatable {
+    var frameMode: G1BMPFrameMode = .fullPanel640x200
+    var panelOriginX: Int = G1CanvasRenderer.defaultSafeOriginX
+    var panelOriginY: Int = G1CanvasRenderer.defaultSafeOriginY
     var nearDisparityPx: Int = 6
     var farDisparityPx: Int = -3
     var rightVerticalTrimPx: Int = 0
@@ -816,7 +819,7 @@ enum G1StereoRenderer {
 
 // MARK: - Compact Crisp 5×7 Monospaced Bitmap Font
 
-private enum G1PixelFont5x7 {
+enum G1PixelFont5x7 {
     private static let fallbackGlyph: [UInt8] = [0x1F, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04]
     private static let table: [Character: [UInt8]] = [
         "A": [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],

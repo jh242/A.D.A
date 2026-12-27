@@ -17,7 +17,8 @@ struct StereoLabView: View {
     @State private var yawDegrees: Double = 28
     @State private var pitchDegrees: Double = 16
     @State private var uploadStrategy: G1StereoUploadStrategy = .parallel
-    @State private var interChunkDelayMs: Int = 2
+    @State private var interChunkDelayMs: Int = 4
+    @State private var postFinishDelayMs: Int = 200
     @State private var invertBMP = false
     @State private var autoSendOnAdjust = false
     @State private var copiedReportFeedback = false
@@ -153,6 +154,17 @@ struct StereoLabView: View {
 
     private var opticalCalibrationSection: some View {
         Section {
+            Picker("BMP Frame", selection: $calibration.frameMode) {
+                ForEach(G1BMPFrameMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+
+            if calibration.frameMode == .fullPanel640x200 {
+                Stepper("Panel Y Offset: \(calibration.panelOriginY) px", value: $calibration.panelOriginY, in: 0...64, step: 4)
+                Stepper("Panel X Offset: \(calibration.panelOriginX) px", value: $calibration.panelOriginX, in: 0...64, step: 4)
+            }
+
             Stepper(
                 "Near / Pop Disparity: \(signedPx(calibration.nearDisparityPx))",
                 value: $calibration.nearDisparityPx,
@@ -207,10 +219,11 @@ struct StereoLabView: View {
             }
 
             Stepper("Inter-Chunk Pacing: \(interChunkDelayMs) ms", value: $interChunkDelayMs, in: 0...8)
+            Stepper("Post-0x20 Flash Settle: \(postFinishDelayMs) ms", value: $postFinishDelayMs, in: 0...400, step: 25)
         } header: {
             Text("BLE Protocol & ESB Barrier Lab")
         } footer: {
-            Text("Compare Parallel (L ‖ R) vs Serial (L → R / R → L) to verify file_msgq (depth 30) throughput and ESB 0x16 frame-lock behavior.")
+            Text("0x20 ACKs before NOR flash commits LAST_FILE_CRC; ~200 ms settle prevents spurious 0x16 ERR (0xCA). Compare Parallel (L ‖ R) vs Serial to verify file_msgq (depth 30).")
         }
     }
 
@@ -324,6 +337,7 @@ struct StereoLabView: View {
                 pitchDegrees: pitchDegrees,
                 strategy: uploadStrategy,
                 interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
+                postFinishDelayMs: UInt64(max(0, postFinishDelayMs)),
                 invert: invertBMP
             )
         }

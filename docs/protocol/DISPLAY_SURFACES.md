@@ -8,26 +8,27 @@ Source: `src/storage/file_storage.c`, `src/notify/demo_image.c`.
 
 Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto the full **576×136** active window.
 
-### BMP Format
-- Uncompressed 1-bpp Windows BMP, **576×136**, **bottom-up rows** (`y = 135` down to `0`).
-- Header: **62 bytes** = 14-byte `BITMAPFILEHEADER` + 40-byte `BITMAPINFOHEADER` + 8-byte 2-color `RGBQUAD` palette.
-- Stride: `(576 + 31) / 32 * 4 = 72` bytes/row (no extra padding needed).
-- Pixel data: `72 × 136 = 9792` bytes.
-- Total BMP size: `62 + 9792 = 9854` bytes.
+### BMP Format (Native `640×200` Framebuffer vs Logical `576×136` Window)
+- **Full firmware framebuffer:** `GUI_SCREEN_WIDTH = 640`, `PANEL_FB_ROWS = 200` (`src/gui/gui.h:16-19`, `src/include/glasses_state.h:379`), matching `DEMO_IMAGE_SIZE = 0x3EBE` (`16,062 B` = `62 + 80 × 200`).
+- **Why bare `576×136` BMPs clip at the top:** Stock UI (`0x4E`, Dashboard, Notifications) places its `576×136` content inset at **`(gui_screen_x_offset = 32, gui_screen_y_offset = 32)`** (`src/gui/gui.c:1307-1327`). `get_demo_image_source_from_flash()` (`src/notify/demo_image.c:120-134`) bypasses both offsets and copies BMP rows straight into `panel_buffer[0..height-1]` at `(0, 0)`. Embedding the logical `576×136` canvas inside a **`640×200` 1-bpp BMP at `(32, 32)`** prevents top cutoff and clears rows `168..199`.
+- **Legacy `576×136` size:** `62 + 72 × 136 = 9,854` bytes (kept as a Lab toggle).
+- **Full `640×200` size:** `62 + 80 × 200 = 16,062` bytes (`90` chunks at `182 B` ATT MTU, well below the `255`-chunk `uint8_t` index cap).
+- **Header:** **62 bytes** = 14-byte `BITMAPFILEHEADER` + 40-byte `BITMAPINFOHEADER` + 8-byte 2-color `RGBQUAD` palette, bottom-up rows (`y = height - 1` down to `0`).
 - **Polarity (`demo_image.c`):** `pixelto4bithex_for_flash(~buf[i], width, y)` inverts every source byte — **bit `0` = lit green pixel, bit `1` = dark/off pixel**. Use an `invert` toggle during hardware testing to confirm palette/polarity expectations.
 
 ### Transfer Framing
 1. Prepend 4-byte **big-endian flash destination address** `0x001C0000` (`[0x00, 0x1C, 0x00, 0x00]`) to the raw BMP bytes:
-   `stream = [0x00, 0x1C, 0x00, 0x00] + bmpData` (`9858` bytes).
+   `stream = [0x00, 0x1C, 0x00, 0x00] + bmpData` (`16,066` bytes for `640×200`, or `9,858` bytes for `576×136`).
 2. Compute IEEE 802.3 **CRC-32** (`0xedb88320`, initial `0`, inverted input/output) over the **entire `stream`** (including the 4-byte address prefix!).
    - `file_storage.c` updates `LAST_FILE_CRC` with `&msg.data[1], 4` first, then each flushed flash block.
-3. Split `stream` into chunks of up to **194 bytes** (chunk 0 carries the 4-byte address + up to 190 bytes of BMP; remaining chunks carry up to 194 bytes). Prefix each chunk with:
+3. Split `stream` into chunks sized to the live ATT write limit (180 B payload at iOS's 182 B cap; firmware max 194 B). Prefix each chunk with:
    `[0x15, UInt8(chunkIndex & 0xFF), ...payload]`
 4. Finalize upload:
-   `[0x20, 0x0D, 0x0E]` (ACK `data[1] == 0xC9`)
-5. Verify CRC & display:
+   `[0x20, 0x0D, 0x0E]` (ACK `data[1] == 0xC9` fires **immediately on enqueue**, *before* `storage_commit_thread` finishes flashing the last 4 KB sector and computing `LAST_FILE_CRC` — `ble_proto.c:2847-2883`, `file_storage.c:176-240`).
+5. **Post-`0x20` flash-commit settle:** Wait ~`200 ms` (configurable in Lab) before sending `0x16` so `LAST_FILE_CRC` matches cleanly and returns **`ACK 0xC9`** instead of a spurious **`ERR 0xCA`**.
+6. Verify CRC & display:
    `[0x16, crcBE3, crcBE2, crcBE1, crcBE0]` (ACK `data[5] == 0xC9` on match, `0xCA` on mismatch)
-6. Hide / exit back to idle:
+7. Hide / exit back to idle:
    `[0x18]`
 
 ### Per-Eye Stereoscopic 3D (`L != R` BMP Upload & Hardware ESB Frame-Lock)

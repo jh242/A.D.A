@@ -75,6 +75,11 @@ final class G1DisplayController {
     func showCustomView<V: View>(
         _ view: V,
         invert: Bool = false,
+        frameMode: G1BMPFrameMode = .fullPanel640x200,
+        originX: Int = G1CanvasRenderer.defaultSafeOriginX,
+        originY: Int = G1CanvasRenderer.defaultSafeOriginY,
+        interChunkDelayMs: UInt64 = 4,
+        postFinishDelayMs: UInt64 = 200,
         autoDismissAfter: Duration? = nil
     ) async -> Bool {
         cancelActiveTasks()
@@ -84,7 +89,16 @@ final class G1DisplayController {
         }
         let gray = G1CanvasRenderer.extractGrayscale(from: cgImage)
         lastPreviewLitPercent = G1CanvasRenderer.litPixelPercent(grayscaleTopDown: gray)
-        lastPreviewImage = G1CanvasRenderer.makeMonochromeCGImage(grayscaleTopDown: gray) ?? cgImage
+        if frameMode == .fullPanel640x200 {
+            let embedded = G1CanvasRenderer.embedInPanelFrame(gray, originX: originX, originY: originY)
+            lastPreviewImage = G1CanvasRenderer.makeMonochromeCGImage(
+                grayscaleTopDown: embedded,
+                width: G1CanvasRenderer.panelWidth,
+                height: G1CanvasRenderer.panelHeight
+            ) ?? cgImage
+        } else {
+            lastPreviewImage = G1CanvasRenderer.makeMonochromeCGImage(grayscaleTopDown: gray) ?? cgImage
+        }
 
         guard session.connectionState.isConnected else {
             lastStatusMessage = "Rendered preview (not connected)"
@@ -112,7 +126,17 @@ final class G1DisplayController {
 
         // Encode 1-bpp BMP and compute CRC-32 off the main thread.
         let seq = await Task.detached(priority: .userInitiated) {
-            let bmp = G1CanvasRenderer.encodeBMP(grayscaleTopDown: gray, invert: invert)
+            let bmp: Data
+            if frameMode == .fullPanel640x200 {
+                bmp = G1CanvasRenderer.encodePanelBMP(
+                    from576x136: gray,
+                    originX: originX,
+                    originY: originY,
+                    invert: invert
+                )
+            } else {
+                bmp = G1CanvasRenderer.encodeBMP(grayscaleTopDown: gray, invert: invert)
+            }
             return G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: maxWriteLen)
         }.value
         let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
@@ -122,15 +146,16 @@ final class G1DisplayController {
             left: seq,
             right: seq,
             strategy: .parallel,
-            interChunkDelayMs: 2,
+            interChunkDelayMs: interChunkDelayMs,
+            postFinishDelayMs: postFinishDelayMs,
             encodeMs: encodeMs
         )
         lastTransferDurationMs = report.durationMs
         session.logStore.recordBenchmark(
             G1BenchmarkSample(
                 timestamp: Date(),
-                operation: "2D BMP (0x15)",
-                strategy: report.strategy.rawValue,
+                operation: frameMode == .fullPanel640x200 ? "2D BMP 640×200" : "2D BMP 576×136",
+                strategy: "\(report.strategy.rawValue) (\(interChunkDelayMs)/\(postFinishDelayMs)ms)",
                 totalMs: report.durationMs,
                 encodeMs: report.encodeMs,
                 streamMs: report.streamMs,
@@ -152,6 +177,78 @@ final class G1DisplayController {
         return report.succeeded
     }
 
+    /// Sends the full `640×200` optical X/Y pixel ruler card to measure visible waveguide bounds.
+    @discardableResult
+    func showFullPanelRuler(
+        invert: Bool = false,
+        interChunkDelayMs: UInt64 = 4,
+        postFinishDelayMs: UInt64 = 200
+    ) async -> Bool {
+        cancelActiveTasks()
+        let pixels = G1CanvasRenderer.makeFullPanelRulerPixels()
+        lastPreviewLitPercent = G1CanvasRenderer.litPixelPercent(grayscaleTopDown: pixels)
+        lastPreviewImage = G1CanvasRenderer.makeMonochromeCGImage(
+            grayscaleTopDown: pixels,
+            width: G1CanvasRenderer.panelWidth,
+            height: G1CanvasRenderer.panelHeight
+        )
+
+        guard session.connectionState.isConnected else {
+            lastStatusMessage = "Rendered 640×200 ruler preview (not connected)"
+            return false
+        }
+
+        isBusy = true
+        defer { isBusy = false }
+
+        let maxWriteLen = session.transport.maxWriteLength(for: .both)
+        let tEncode = Date()
+        let seq = await Task.detached(priority: .userInitiated) {
+            let bmp = G1CanvasRenderer.encodeBMP(
+                grayscaleTopDown: pixels,
+                width: G1CanvasRenderer.panelWidth,
+                height: G1CanvasRenderer.panelHeight,
+                invert: invert
+            )
+            return G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: maxWriteLen)
+        }.value
+        let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
+
+        suppressCloseEvents(for: 0.4)
+        let report = await session.commandQueue.sendStereoBMP(
+            left: seq,
+            right: seq,
+            strategy: .parallel,
+            interChunkDelayMs: interChunkDelayMs,
+            postFinishDelayMs: postFinishDelayMs,
+            encodeMs: encodeMs
+        )
+        lastTransferDurationMs = report.durationMs
+        session.logStore.recordBenchmark(
+            G1BenchmarkSample(
+                timestamp: Date(),
+                operation: "640×200 X/Y Ruler",
+                strategy: "\(report.strategy.rawValue) (\(interChunkDelayMs)/\(postFinishDelayMs)ms)",
+                totalMs: report.durationMs,
+                encodeMs: report.encodeMs,
+                streamMs: report.streamMs,
+                finishAckMs: report.finishAckMs,
+                showAckMs: report.showAckMs,
+                bytesTransferred: report.bytesTransferred,
+                succeeded: report.succeeded,
+                detail: String(format: "%d pkts @ %dB · CRC %08X", seq.chunks.count, maxWriteLen, seq.crc32)
+            )
+        )
+
+        if report.succeeded {
+            activeSurface = .customBMP
+            lastStatusMessage = "Ruler sent: \(report.summary)"
+        } else {
+            lastStatusMessage = "Ruler failed: \(report.summary)"
+        }
+        return report.succeeded
+    }
+
     /// Gate 0 Two-Speed Experiment: fires an instant `<60 ms` `0x4E` text toast and immediately
     /// uploads a `0x15` 1-bpp BMP behind it so hardware testing can verify whether `0x4E` stays
     /// cleanly visible until `0x16` flips the panel.
@@ -159,7 +256,12 @@ final class G1DisplayController {
     func showPreToastThenCustomView<V: View>(
         toast: String,
         view: V,
-        invert: Bool = false
+        invert: Bool = false,
+        frameMode: G1BMPFrameMode = .fullPanel640x200,
+        originX: Int = G1CanvasRenderer.defaultSafeOriginX,
+        originY: Int = G1CanvasRenderer.defaultSafeOriginY,
+        interChunkDelayMs: UInt64 = 4,
+        postFinishDelayMs: UInt64 = 200
     ) async -> Bool {
         cancelActiveTasks()
         guard session.connectionState.isConnected else {
@@ -176,7 +278,15 @@ final class G1DisplayController {
         for pkt in toastPackets {
             _ = await session.commandQueue.send(pkt, to: .both, waitForAck: false)
         }
-        return await showCustomView(view, invert: invert)
+        return await showCustomView(
+            view,
+            invert: invert,
+            frameMode: frameMode,
+            originX: originX,
+            originY: originY,
+            interChunkDelayMs: interChunkDelayMs,
+            postFinishDelayMs: postFinishDelayMs
+        )
     }
 
     // MARK: - 1B. Stereoscopic Per-Eye 3D (`0x15` / `0x20` / `0x16` L != R)
@@ -206,7 +316,8 @@ final class G1DisplayController {
         yawDegrees: Double = 28.0,
         pitchDegrees: Double = 16.0,
         strategy: G1StereoUploadStrategy = .parallel,
-        interChunkDelayMs: UInt64 = 2,
+        interChunkDelayMs: UInt64 = 4,
+        postFinishDelayMs: UInt64 = 200,
         invert: Bool = false
     ) async -> Bool {
         cancelActiveTasks()
@@ -240,11 +351,31 @@ final class G1DisplayController {
 
         let leftMaxWrite = session.transport.maxWriteLength(for: .left)
         let rightMaxWrite = session.transport.maxWriteLength(for: .right)
+        let frameMode = calibration.frameMode
+        let originX = calibration.panelOriginX
+        let originY = calibration.panelOriginY
         let tEncode = Date()
 
         let (leftSeq, rightSeq) = await Task.detached(priority: .userInitiated) {
-            let leftBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.leftPixels, invert: invert)
-            let rightBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.rightPixels, invert: invert)
+            let leftBMP: Data
+            let rightBMP: Data
+            if frameMode == .fullPanel640x200 {
+                leftBMP = G1CanvasRenderer.encodePanelBMP(
+                    from576x136: pair.leftPixels,
+                    originX: originX,
+                    originY: originY,
+                    invert: invert
+                )
+                rightBMP = G1CanvasRenderer.encodePanelBMP(
+                    from576x136: pair.rightPixels,
+                    originX: originX,
+                    originY: originY,
+                    invert: invert
+                )
+            } else {
+                leftBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.leftPixels, invert: invert)
+                rightBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.rightPixels, invert: invert)
+            }
             return (
                 G1PacketCodec.bmpUploadSequence(bmpData: leftBMP, maxWriteLength: leftMaxWrite),
                 G1PacketCodec.bmpUploadSequence(bmpData: rightBMP, maxWriteLength: rightMaxWrite)
@@ -258,6 +389,7 @@ final class G1DisplayController {
             right: rightSeq,
             strategy: strategy,
             interChunkDelayMs: interChunkDelayMs,
+            postFinishDelayMs: postFinishDelayMs,
             encodeMs: encodeMs
         )
         lastStereoReport = report
@@ -266,7 +398,7 @@ final class G1DisplayController {
             G1BenchmarkSample(
                 timestamp: Date(),
                 operation: "Stereo: \(scene.shortName)",
-                strategy: "\(strategy.rawValue) (\(interChunkDelayMs)ms)",
+                strategy: "\(strategy.rawValue) (\(interChunkDelayMs)/\(postFinishDelayMs)ms)",
                 totalMs: report.durationMs,
                 encodeMs: report.encodeMs,
                 streamMs: report.streamMs,
@@ -275,7 +407,8 @@ final class G1DisplayController {
                 bytesTransferred: report.bytesTransferred,
                 succeeded: report.succeeded,
                 detail: String(
-                    format: "L:%@ R:%@",
+                    format: "%@ · L:%@ R:%@",
+                    frameMode == .fullPanel640x200 ? "640×200(\(originX),\(originY))" : "576×136",
                     report.leftSucceeded.map { $0 ? String(format: "%08X", report.leftCRC32) : "ERR" } ?? "SKIP",
                     report.rightSucceeded.map { $0 ? String(format: "%08X", report.rightCRC32) : "ERR" } ?? "SKIP"
                 )
