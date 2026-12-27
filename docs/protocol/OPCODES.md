@@ -15,12 +15,12 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 |---|---|---|
 | `0x01` | `BLE_CMD_BRIGHTNESS_SET` | `[0x01, level(0..42), auto(0/1)]`. Manual level is a floor under auto; send `0x01 0x00 0x01` for full auto range. |
 | `0x02` | `BLE_CMD_ANTI_SHAKE_SET` | 3-DOF anti-shake enable. |
-| `0x03` | `BLE_CMD_SILENT_MODE_SET` | Display/silent mode (`0x0C` silent on, `0x0A` off). |
-| `0x04` | `BLE_CMD_NOTIFI_WHITELIST_SET` | JSON ANCS notification app allowlist. |
+| `0x03` | `BLE_CMD_SILENT_MODE_SET` | `[0x03, mode, suppressBitmap]`: `0x0C` (12) = silent/DND on (parks IMU loop at 1 Hz); `0x0A` (10) = normal (`suppressBitmap = 0x01` skips the "Silent mode off" popup). |
+| `0x04` | `BLE_CMD_NOTIFI_WHITELIST_SET` | JSON ANCS notification app allowlist (`whitelist.c:117-132`: third-party bundle IDs NOT in `list[]` are blocked by firmware — keep `com.jackhu.cogos` omitted so APNs wakes A.D.A without duplicate stock ANCS popups). |
 | `0x05` | `BLE_CMD_DEBUG_CONTROL` | Debug simulation / log level / dashboard mode. |
 | `0x06` | `BLE_CMD_DASHBOARD_SET` | Dashboard data (see `enum ble_dashboard_sub`). |
 | `0x07` | `BLE_CMD_COUNTDOWN_TIMER` | Countdown timer (digits render garbled on v1.66). |
-| `0x08` | `BLE_CMD_HEAD_UP_ACTION_SET` | Head-up action / schedule info. |
+| `0x08` | `BLE_CMD_HEAD_UP_ACTION_SET` | `[0x08, 0x06, 0x00, seq, 0x03, mode]` to both arms (`ble_proto.c:360-390`, `FINDINGS-settings.md`): `0x00` = stock dashboard on head-up, `0x02` = none (disables stock head-up popup while `imu_fusion.c:393` still emits `F5 02`/`03` over BLE!). Sub `0x04` reads back current startup mode. |
 | `0x09` | `BLE_CMD_TELEPROMPTER_INFO` | Teleprompter text payload. |
 | `0x0A` | `BLE_CMD_NAVIGATION_INFO` | Structured hybrid navigation card (see `DISPLAY_SURFACES.md`). |
 | `0x0B` | `BLE_CMD_HEAD_UP_ANGLE_SET` | `[0x0B, degrees, 0x01]`. |
