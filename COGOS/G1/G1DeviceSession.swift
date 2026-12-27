@@ -20,6 +20,19 @@ enum G1WearState: String, Equatable, Sendable {
     case notWorn = "Not Worn"
     case inCaseLidOpen = "In Case (Open)"
     case inCaseLidClosed = "In Case (Closed)"
+
+    /// Maps the wear byte from `0x2B` (`2B 69 <mode> <06/07/08/0B>`) and the
+    /// matching `0xF5` wear events. Firmware infers wear from inter-arm RSSI
+    /// and does not re-push it after a reconnect (`threads.c:507-514`).
+    init?(firmwareWearByte byte: UInt8) {
+        switch byte {
+        case 0x06: self = .worn
+        case 0x07: self = .notWorn
+        case 0x08: self = .inCaseLidOpen
+        case 0x0B: self = .inCaseLidClosed
+        default: return nil
+        }
+    }
 }
 
 /// High-level, zero-polling G1 device session.
@@ -118,6 +131,7 @@ final class G1DeviceSession {
     func disconnect() {
         didSendConnectHandshake = false
         iosModeConfirmed = false
+        wearState = .unknown
         transport.disconnect()
         Task { await commandQueue.cancelAllWaiters() }
     }
@@ -287,6 +301,7 @@ final class G1DeviceSession {
             } else {
                 self.didSendConnectHandshake = false
                 if self.iosModeConfirmed { self.iosModeConfirmed = false }
+                if self.wearState != .unknown { self.wearState = .unknown }
             }
         }
 
@@ -380,15 +395,35 @@ final class G1DeviceSession {
 
         _ = await commandQueue.send(G1PacketCodec.mtuHandshake(), to: .both, waitForAck: true)
 
+        // Stock dashboard auto-starts the right-arm mic on head-up unless
+        // `head_up_mic_disabled` is set (`dashboard.c:322`, `message_task.c:367-373`).
+        // The flag is RAM-only and defaults to enabled, so send `26 06 00 <seq> 08 01`
+        // to the master on every connect, then confirm with `3F 08`.
+        await disableHeadUpMicOnce()
+
         // Read-only state queries on connect: avoid unconditional `0x27` / `0x01` / `0x06 0x01`
         // writes here so `storage_commit_thread` (`file_storage.c:262-271`) does NOT arm its
         // 5-second flash debounce loop and starve immediate BMP uploads.
+        // Wear is not re-pushed after reconnect (`threads.c:507-514`); `0x2B` recovers it.
+        await queryWearStateOnce()
         _ = await commandQueue.send(G1PacketCodec.getBrightness(), to: .right, waitForAck: true)
         await queryHeadUpModeOnce()
         await queryRasterConfigOnce()
         if readbacks.reportedAutoBrightness == false {
             await pushBrightness(level: 0, auto: true)
         }
+    }
+
+    /// Sends `26 06 00 <seq> 08 01` to the right arm and confirms with `3F 08`.
+    private func disableHeadUpMicOnce() async {
+        let pkt = G1PacketCodec.setHeadUpMicDisabled(true, seq: nextSeq())
+        _ = await commandQueue.send(pkt, to: .right, waitForAck: true)
+        _ = await commandQueue.send(G1PacketCodec.getHeadUpMicDisabled(), to: .right, waitForAck: true)
+    }
+
+    /// Reads silent-mode + last wear from both arms (`0x2B` → `2B 69 <mode> <wear>`).
+    private func queryWearStateOnce() async {
+        _ = await commandQueue.send(G1PacketCodec.getSilentMode(), to: .both, waitForAck: true)
     }
 
     private func applyResponsePayload(_ payload: G1ResponsePayload) {
@@ -400,8 +435,11 @@ final class G1DeviceSession {
         case .brightness(let level, let auto):
             next.reportedBrightness = level
             next.reportedAutoBrightness = auto
-        case .silentMode(let enabled, _):
+        case .silentMode(let enabled, let wearByte):
             next.silentModeEnabled = enabled
+            if let wear = G1WearState(firmwareWearByte: wearByte), wearState != wear {
+                wearState = wear
+            }
         case .headUpMode(let mode):
             next.headUpMode = mode
         case .headUpAngle(let degrees, _):
@@ -412,6 +450,8 @@ final class G1DeviceSession {
         case .rasterConfig(let h, let d):
             next.rasterHeightGear = h
             next.canvasDistanceGear = d
+        case .headUpMicDisabled(let disabled):
+            next.headUpMicDisabled = disabled
         }
         if next != readbacks {
             readbacks = next

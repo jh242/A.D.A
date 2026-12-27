@@ -66,7 +66,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 | `0x05` | `HW_SUB_DOUBLE_TAP_ACTION` | Persisted double-tap action binding. |
 | `0x06` | `HW_SUB_LUM_COEFFICIENT` | Calibration luminance coefficient. |
 | `0x07` | `HW_SUB_LONG_PRESS_ENABLE` | Long-press enable flag. |
-| `0x08` | `HW_SUB_MIC_ON_HEAD_UP` | Disable/enable mic on head-up. |
+| `0x08` | `HW_SUB_MIC_ON_HEAD_UP` | `[0x26, 0x06, 0x00, seq, 0x08, 0x01]` disables firmware auto-start of the right-arm mic when the stock dashboard opens on head-up (`data[5] == 1` sets `head_up_mic_disabled`; any other value clears it). ACK `[0x26, 0x06, 0x00, seq, 0x08, 0xC9]` (`ble_proto.c:3010-3015`, `:2920-3024`). Flag is RAM-only and defaults to enabled; resend on every connect. Read back with `0x3F 0x08`. |
 
 ## GET Opcodes (`0x29`–`0x3F`)
 
@@ -91,7 +91,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 | `0x3C` | `BLE_CMD_NOTIF_AUTO_DISPLAY_GET` | Auto-display notification flag. |
 | `0x3D` | `BLE_CMD_LANGUAGE_SET` | Language setting (placed in GET range). |
 | `0x3E` | `BLE_CMD_BURIAL_POINT_GET` | Telemetry/diagnostics dump. |
-| `0x3F` | `BLE_CMD_HARDWARE_GET` | Reads back `enum ble_hw_sub` 5..8. |
+| `0x3F` | `BLE_CMD_HARDWARE_GET` | `[0x3F, sub]` reads back `enum ble_hw_sub` 5..8. Reply `[0x3F, sub, 0xC9, value]`. Sub `0x08` returns `head_up_mic_disabled` (`0` = mic on, `1` = off) (`ble_proto.c:3426-3446`). |
 
 ## POST Opcodes (`0x47`–`0x56`)
 

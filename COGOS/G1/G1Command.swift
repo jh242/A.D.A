@@ -324,6 +324,7 @@ enum G1ResponsePayload: Sendable, Equatable {
     case headUpAngle(degrees: Int, wearFlag: UInt8)
     case runningApp(screenID: UInt8)
     case rasterConfig(heightGear: Int, distanceGear: Int)
+    case headUpMicDisabled(Bool)
 
     var summary: String {
         switch self {
@@ -341,6 +342,8 @@ enum G1ResponsePayload: Sendable, Equatable {
             "screen=\(id) (0x\(String(format: "%02X", id)))"
         case .rasterConfig(let h, let d):
             "heightGear=\(h) distanceGear=\(d)"
+        case .headUpMicDisabled(let disabled):
+            "headUpMic=\(disabled ? "OFF" : "ON")"
         }
     }
 }
@@ -357,6 +360,7 @@ struct G1ProtocolReadbacks: Sendable, Equatable {
     var reportedHeadUpAngle: Int?
     var reportedBrightness: Int?
     var reportedAutoBrightness: Bool?
+    var headUpMicDisabled: Bool?
     var headUpEventCount: Int = 0
     var headDownEventCount: Int = 0
 }

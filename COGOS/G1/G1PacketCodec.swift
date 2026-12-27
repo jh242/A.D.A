@@ -61,6 +61,29 @@ enum G1PacketCodec {
         Data([G1Opcode.silentModeGet.rawValue])
     }
 
+    /// Disables (`true`) or re-enables (`false`) firmware auto-start of the right-arm
+    /// mic when the stock dashboard opens on head-up (`0x26` sub `0x08`,
+    /// `ble_proto.c:3010-3015`). `data[5] == 1` sets `head_up_mic_disabled`;
+    /// any other value clears it. The flag is RAM-only and defaults to enabled,
+    /// so this must be sent on every connect. ACK is
+    /// `[0x26, 0x06, 0x00, seq, 0x08, 0xC9]` (`ble_proto.c:2920-3024`).
+    static func setHeadUpMicDisabled(_ disabled: Bool, seq: UInt8) -> Data {
+        Data([
+            G1Opcode.hardwareSet.rawValue,
+            0x06,
+            0x00,
+            seq,
+            G1HardwareSub.micOnHeadUp.rawValue,
+            disabled ? 0x01 : 0x00
+        ])
+    }
+
+    /// Reads `head_up_mic_disabled` (`0x3F` sub `0x08`). Reply is
+    /// `[0x3F, 0x08, 0xC9, 0 = mic on / 1 = off]` (`ble_proto.c:3426-3446`).
+    static func getHeadUpMicDisabled() -> Data {
+        Data([G1Opcode.hardwareGet.rawValue, G1HardwareSub.micOnHeadUp.rawValue])
+    }
+
     /// Sets firmware head-up startup action (`0x08` sub `0x03`, `ble_proto.c:377-388`).
     static func setHeadUpMode(_ mode: G1HeadUpMode, seq: UInt8) -> Data {
         Data([G1Opcode.headUpActionSet.rawValue, 0x06, 0x00, seq, 0x03, mode.rawValue])
@@ -409,6 +432,15 @@ enum G1PacketCodec {
             guard data.count >= 4, data[s + 1] == G1AckStatus.done.rawValue else { return nil }
             return .rasterConfig(heightGear: Int(data[s + 2]), distanceGear: Int(data[s + 3]))
 
+        case G1Opcode.hardwareGet.rawValue:
+            // [0x3F, sub, 0xC9, value, ...] (`ble_proto.c:3426-3446`)
+            guard data.count >= 4,
+                  data[s + 2] == G1AckStatus.done.rawValue,
+                  data[s + 1] == G1HardwareSub.micOnHeadUp.rawValue else {
+                return nil
+            }
+            return .headUpMicDisabled(data[s + 3] != 0)
+
         default:
             return nil
         }
@@ -457,6 +489,14 @@ enum G1PacketCodec {
         if (opcode == G1Opcode.bitmapShow.rawValue || opcode == G1Opcode.hardwareSet.rawValue),
            data.count >= 6,
            let status = G1AckStatus(rawValue: data[start + 5]) {
+            return (opcode, status)
+        }
+
+        // `0x3F` HARDWARE_GET returns [0x3F, sub, status, value, ...] (`ble_proto.c:3426-3446`).
+        // Status lives in byte 2 because byte 1 echoes the hardware sub-command.
+        if opcode == G1Opcode.hardwareGet.rawValue,
+           data.count >= 3,
+           let status = G1AckStatus(rawValue: data[start + 2]) {
             return (opcode, status)
         }
 
