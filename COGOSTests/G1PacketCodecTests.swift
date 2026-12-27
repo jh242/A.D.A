@@ -1,0 +1,189 @@
+import XCTest
+@testable import COGOS
+
+final class G1PacketCodecTests: XCTestCase {
+    func testGetDeviceInfoDefaultsToIOSPlatformFlag() {
+        XCTAssertEqual(Array(G1PacketCodec.getDeviceInfo()), [0x2C, 0x02])
+        XCTAssertEqual(Array(G1PacketCodec.getDeviceInfo(platform: .ios)), [0x2C, 0x02])
+        XCTAssertEqual(Array(G1PacketCodec.getDeviceInfo(platform: .android)), [0x2C, 0x01])
+    }
+
+    func testSetBrightnessAutoForcesZeroFloor() {
+        let pkt = G1PacketCodec.setBrightness(level: 35, auto: true)
+        XCTAssertEqual(Array(pkt), [0x01, 0x00, 0x01])
+    }
+
+    func testSetBrightnessManualClampsRange() {
+        XCTAssertEqual(Array(G1PacketCodec.setBrightness(level: -5, auto: false)), [0x01, 0x00, 0x00])
+        XCTAssertEqual(Array(G1PacketCodec.setBrightness(level: 21, auto: false)), [0x01, 21, 0x00])
+        XCTAssertEqual(Array(G1PacketCodec.setBrightness(level: 99, auto: false)), [0x01, 42, 0x00])
+    }
+
+    func testDashboardTimeAndWeatherIsExact22BytesWithLittleEndianTimestamps() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000.25)
+        let pkt = G1PacketCodec.dashboardTimeAndWeather(
+            date: date,
+            weatherIcon: 0x04,
+            tempCelsius: -3,
+            fahrenheit: true,
+            hour24: false,
+            seq: 0x09
+        )
+
+        XCTAssertEqual(pkt.count, 22)
+        XCTAssertEqual(pkt[0], 0x06)
+        XCTAssertEqual(pkt[1], 22)
+        XCTAssertEqual(pkt[2], 0x00)
+        XCTAssertEqual(pkt[3], 0x09)
+        XCTAssertEqual(pkt[4], 0x01)
+
+        let sec = pkt.subdata(in: 5..<9).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        let ms = pkt.subdata(in: 9..<17).withUnsafeBytes { $0.load(as: UInt64.self).littleEndian }
+        XCTAssertEqual(sec, 1_700_000_000)
+        XCTAssertEqual(ms, 1_700_000_000_250)
+
+        XCTAssertEqual(pkt[17], 0x04)
+        XCTAssertEqual(Int8(bitPattern: pkt[18]), -3)
+        XCTAssertEqual(pkt[19], 0x01)
+        XCTAssertEqual(pkt[20], 0x01)
+        XCTAssertEqual(pkt[21], 0x00)
+    }
+
+    func testDashboardModeIsExact7Bytes() {
+        let pkt = G1PacketCodec.dashboardMode(mode: 0x00, secondaryPane: 0x02, seq: 0x07)
+        XCTAssertEqual(Array(pkt), [0x06, 0x07, 0x00, 0x07, 0x06, 0x00, 0x02])
+    }
+
+    func testBMPUploadSequencePrependsFlashAddressChunksAt194AndUsesBigEndianCRC() {
+        let bmp = Data(repeating: 0xAA, count: 400)
+        let seq = G1PacketCodec.bmpUploadSequence(bmpData: bmp)
+
+        // stream = 4-byte addr + 400-byte bmp = 404 bytes => 194 + 194 + 16
+        XCTAssertEqual(seq.chunks.count, 3)
+        XCTAssertEqual(seq.chunks[0].count, 2 + 194)
+        XCTAssertEqual(Array(seq.chunks[0].prefix(6)), [0x15, 0x00, 0x00, 0x1C, 0x00, 0x00])
+        XCTAssertEqual(seq.chunks[1].count, 2 + 194)
+        XCTAssertEqual(Array(seq.chunks[1].prefix(2)), [0x15, 0x01])
+        XCTAssertEqual(seq.chunks[2].count, 2 + 16)
+        XCTAssertEqual(Array(seq.chunks[2].prefix(2)), [0x15, 0x02])
+
+        XCTAssertEqual(Array(seq.finish), [0x20, 0x0D, 0x0E])
+
+        var expectedStream = Data([0x00, 0x1C, 0x00, 0x00])
+        expectedStream.append(bmp)
+        let expectedCRC = G1CRC32.checksum(expectedStream)
+        XCTAssertEqual(seq.crc32, expectedCRC)
+        XCTAssertEqual(
+            Array(seq.show),
+            [
+                0x16,
+                UInt8((expectedCRC >> 24) & 0xFF),
+                UInt8((expectedCRC >> 16) & 0xFF),
+                UInt8((expectedCRC >> 8) & 0xFF),
+                UInt8(expectedCRC & 0xFF)
+            ]
+        )
+    }
+
+    func testBMPUploadSequenceRespectsIOS182ByteMTUCapWithIdenticalCRC() {
+        let bmp = Data((0..<9854).map { UInt8($0 & 0xFF) })
+        let full = G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: 196)
+        let ios = G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: 182)
+
+        XCTAssertEqual(ios.crc32, full.crc32)
+        XCTAssertEqual(ios.show, full.show)
+        XCTAssertEqual(Array(ios.chunks[0].prefix(6)), [0x15, 0x00, 0x00, 0x1C, 0x00, 0x00])
+        XCTAssertTrue(ios.chunks.allSatisfy { $0.count <= 182 })
+        XCTAssertEqual(ios.chunks[0].count, 182)
+        XCTAssertGreaterThan(ios.chunks.count, full.chunks.count)
+    }
+
+    func testNavigationCardTextClampsBoundsAndEncodesFiveNullTerminatedStrings() {
+        let pkt = G1PacketCodec.navigationCardText(
+            seq: 0x05,
+            direction: 0x03,
+            x: 999,
+            y: 500,
+            eta: "10 min",
+            distance: "1 km",
+            road: "Main St",
+            turnDistance: "50 m",
+            speed: "4 km/h"
+        )
+
+        let declaredLen = pkt.subdata(in: 1..<3).withUnsafeBytes { $0.load(as: UInt16.self).littleEndian }
+        XCTAssertEqual(Int(declaredLen), pkt.count)
+        XCTAssertEqual(pkt[0], 0x0A)
+        XCTAssertEqual(pkt[3], 0x05)
+        XCTAssertEqual(pkt[4], 0x01)
+        XCTAssertEqual(pkt[5], 0x03)
+
+        let x = pkt.subdata(in: 6..<8).withUnsafeBytes { $0.load(as: UInt16.self).littleEndian }
+        let y = pkt.subdata(in: 8..<10).withUnsafeBytes { $0.load(as: UInt16.self).littleEndian }
+        XCTAssertEqual(x, 488)
+        XCTAssertEqual(y, 136)
+
+        let fields = pkt.subdata(in: 10..<pkt.count)
+            .split(separator: 0x00, omittingEmptySubsequences: false)
+            .dropLast()
+            .map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertEqual(fields, ["10 min", "1 km", "Main St", "50 m", "4 km/h"])
+    }
+
+    func testTextSetPacketsEnforces480ByteCapAndRespectsIOSMTUCap() {
+        // 300 two-byte scalars = 600 UTF-8 bytes; must truncate to <= 480 (240 scalars).
+        let longText = String(repeating: "é", count: 300)
+        let packets = G1PacketCodec.textSetPackets(
+            text: longText,
+            seq: 0x03,
+            status: .pinTapSurface,
+            maxWriteLength: 182
+        )
+
+        var reassembled = Data()
+        for (idx, pkt) in packets.enumerated() {
+            XCTAssertEqual(pkt[0], 0x4E)
+            XCTAssertEqual(pkt[1], 0x03)
+            XCTAssertEqual(pkt[2], UInt8(packets.count))
+            XCTAssertEqual(pkt[3], UInt8(idx))
+            XCTAssertEqual(pkt[4], 0x51)
+            XCTAssertLessThanOrEqual(pkt.count, 182)
+            XCTAssertLessThanOrEqual(pkt.count - 9, 173)
+            reassembled.append(pkt.subdata(in: 9..<pkt.count))
+        }
+
+        XCTAssertEqual(reassembled.count, 480)
+        XCTAssertNotNil(String(data: reassembled, encoding: .utf8))
+    }
+
+    func testLiveStreamFramesHaveExactHeadersAndLengths() {
+        XCTAssertEqual(Array(G1PacketCodec.liveStreamInit()), [0x52, 0x06, 0x00, 0x00, 0x01, 0x01])
+        XCTAssertEqual(Array(G1PacketCodec.liveStreamStop(seq: 4)), [0x52, 0x06, 0x00, 0x04, 0x01, 0x00])
+        XCTAssertEqual(Array(G1PacketCodec.liveStreamKeepalive(seq: 9)), [0x53, 0x06, 0x00, 0x09, 0x01, 0x01])
+
+        let txt = G1PacketCodec.liveStreamText(seq: 2, line: 2, text: "Hello", confirmed: true)
+        let declaredLen = txt.subdata(in: 1..<3).withUnsafeBytes { $0.load(as: UInt16.self).littleEndian }
+        XCTAssertEqual(Int(declaredLen), txt.count)
+        XCTAssertEqual(Array(txt.prefix(12)), [0x52, 0x12, 0x00, 0x02, 0x02, 0x02, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00])
+        XCTAssertEqual(txt.last, 0x0A)
+        XCTAssertEqual(String(decoding: txt.subdata(in: 12..<(txt.count - 1)), as: UTF8.self), "Hello")
+    }
+
+    func testDecodeAckHandlesStandardDeviceInfoBMPShowAndEvenAI() {
+        let std = Data([0x4D, 0xC9])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: std)?.opcode, 0x4D)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: std)?.status, .done)
+
+        let devInfo = Data([0x2C, 0x66, 0x55, 0x01, 0x06])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: devInfo)?.opcode, 0x2C)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: devInfo)?.status, .done)
+
+        let bmpErr = Data([0x16, 0x01, 0x02, 0x03, 0x04, 0xCA])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: bmpErr)?.opcode, 0x16)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: bmpErr)?.status, .error)
+
+        let evenAI = Data([0x54, 0x0A, 0x00, 0x01, 0x03, 0x01, 0x00, 0x01, 0x00, 0xC9])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: evenAI)?.opcode, 0x54)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: evenAI)?.status, .done)
+    }
+}

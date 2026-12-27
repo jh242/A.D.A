@@ -1,0 +1,335 @@
+import Foundation
+import CoreBluetooth
+import Observation
+import SwiftUI
+import UIKit
+
+/// Battery snapshot updated solely from passive `0xF5` telemetry pushes.
+struct G1BatteryState: Equatable, Sendable {
+    var leftPercent: Int?
+    var rightPercent: Int?
+    var casePercent: Int?
+    var leftCharging = false
+    var rightCharging = false
+    var caseCharging = false
+}
+
+enum G1WearState: String, Equatable, Sendable {
+    case unknown = "Unknown"
+    case worn = "Worn"
+    case notWorn = "Not Worn"
+    case inCaseLidOpen = "In Case (Open)"
+    case inCaseLidClosed = "In Case (Closed)"
+}
+
+/// High-level, zero-polling G1 device session.
+///
+/// Verified invariants against v1.66 `1.66_exact`:
+/// - Handshake sends `[0x2C, 0x02]` so `ble_proto.c:3242` sets `phone_is_ios = 1`,
+///   disabling the 30 s idle disconnect in `threads.c:2992`.
+/// - No `0x22` / `0x25` keepalive timer, no periodic `0x06 0x01` push, no battery poll.
+/// - Packet logs live in a separate `@Observable` `G1PacketLogStore` so log bursts
+///   never invalidate `ConnectView` or `DisplayHarnessView`.
+@MainActor
+@Observable
+final class G1DeviceSession {
+    let transport: G1Transport
+    let commandQueue: G1CommandQueue
+    let logStore: G1PacketLogStore
+
+    private(set) var bluetoothState: CBManagerState = .unknown
+    private(set) var connectionState: G1ConnectionState = .disconnected
+    private(set) var leftReady = false
+    private(set) var rightReady = false
+    private(set) var leftMaxWriteLength: Int?
+    private(set) var rightMaxWriteLength: Int?
+    private(set) var iosModeConfirmed = false
+    private(set) var discoveredPairs: [G1DiscoveredPair] = []
+    private(set) var battery = G1BatteryState()
+    private(set) var wearState: G1WearState = .unknown
+    private(set) var brightnessLevel: Int = 0
+    private(set) var autoBrightness: Bool = true
+    private(set) var headUpAngle: Int = 25
+    private(set) var wearDetectionEnabled: Bool = true
+    private(set) var lastEvent: G1Event?
+    private(set) var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+    private(set) var thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+
+    @ObservationIgnored private var eventContinuations: [UUID: AsyncStream<G1Event>.Continuation] = [:]
+    @ObservationIgnored private var seqCounter: UInt8 = 0
+    @ObservationIgnored private var didSendConnectHandshake = false
+    @ObservationIgnored private var systemObservers: [NSObjectProtocol] = []
+
+    init(logStore: G1PacketLogStore? = nil) {
+        let transport = G1Transport()
+        self.transport = transport
+        self.commandQueue = G1CommandQueue(transport: transport)
+        self.logStore = logStore ?? G1PacketLogStore()
+
+        wireCallbacks()
+        observeSystemPowerAndThermal()
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for token in systemObservers {
+            center.removeObserver(token)
+        }
+    }
+
+    /// Creates a bounded multi-subscriber stream of parsed `0xF5` events.
+    func eventStream() -> AsyncStream<G1Event> {
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(32)) { [weak self] continuation in
+            continuation.onTermination = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.eventContinuations.removeValue(forKey: id)
+                }
+            }
+            self?.eventContinuations[id] = continuation
+        }
+    }
+
+    func start() {
+        transport.reconnectLastDevice()
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        if phase == .background && connectionState == .scanning {
+            // iOS ignores `withServices: nil` scans in background anyway.
+            stopScan()
+        }
+    }
+
+    func startScan() {
+        transport.startScan()
+    }
+
+    func stopScan() {
+        transport.stopScan()
+    }
+
+    func connect(pair: G1DiscoveredPair) {
+        transport.connect(channelNumber: pair.channelNumber)
+    }
+
+    func disconnect() {
+        didSendConnectHandshake = false
+        iosModeConfirmed = false
+        transport.disconnect()
+        Task { await commandQueue.cancelAllWaiters() }
+    }
+
+    func nextSeq() -> UInt8 {
+        seqCounter &+= 1
+        return seqCounter
+    }
+
+    // MARK: - One-Shot Device Controls
+
+    func pushBrightness(level: Int, auto: Bool) async {
+        autoBrightness = auto
+        brightnessLevel = auto ? 0 : min(max(level, 0), 42)
+        let pkt = G1PacketCodec.setBrightness(level: brightnessLevel, auto: auto)
+        _ = await commandQueue.send(pkt, to: .both, waitForAck: false)
+    }
+
+    func pushHeadUpAngle(_ degrees: Int) async {
+        headUpAngle = min(max(degrees, 0), 60)
+        _ = await commandQueue.send(G1PacketCodec.setHeadUpAngle(headUpAngle), to: .both, waitForAck: false)
+    }
+
+    func pushWearDetection(_ enabled: Bool) async {
+        wearDetectionEnabled = enabled
+        _ = await commandQueue.send(G1PacketCodec.setWearDetection(enabled), to: .both, waitForAck: false)
+    }
+
+    func syncClockOnce() async {
+        let pkt = G1PacketCodec.dashboardTimeAndWeather(date: Date(), seq: nextSeq())
+        _ = await commandQueue.send(pkt, to: .both, waitForAck: false)
+    }
+
+    func queryStatusOnce() async {
+        _ = await commandQueue.send(G1PacketCodec.queryStatus(seq: nextSeq()), to: .right, waitForAck: false)
+    }
+
+    func exitDisplay() async {
+        _ = await commandQueue.send(G1PacketCodec.exitDisplay(), to: .both, waitForAck: false)
+    }
+
+    // MARK: - Wiring
+
+    private func wireCallbacks() {
+        transport.onBluetoothState = { [weak self] state in
+            guard let self, self.bluetoothState != state else { return }
+            self.bluetoothState = state
+        }
+
+        transport.onDiscoveredPairs = { [weak self] pairs in
+            guard let self, self.discoveredPairs != pairs else { return }
+            self.discoveredPairs = pairs
+        }
+
+        transport.onArmReadyChange = { [weak self] arm, ready in
+            guard let self else { return }
+            if arm == .left {
+                if self.leftReady != ready { self.leftReady = ready }
+            } else {
+                if self.rightReady != ready { self.rightReady = ready }
+            }
+        }
+
+        transport.onArmDisconnected = { [weak self] arm in
+            guard let self else { return }
+            Task { await self.commandQueue.cancelAllWaiters(for: arm) }
+        }
+
+        transport.onMaxWriteLengthChange = { [weak self] arm, value in
+            guard let self else { return }
+            if arm == .left {
+                if self.leftMaxWriteLength != value { self.leftMaxWriteLength = value }
+            } else {
+                if self.rightMaxWriteLength != value { self.rightMaxWriteLength = value }
+            }
+        }
+
+        transport.onConnectionState = { [weak self] state in
+            guard let self else { return }
+            if self.connectionState != state {
+                self.connectionState = state
+            }
+            if state.isConnected {
+                if !self.didSendConnectHandshake {
+                    self.didSendConnectHandshake = true
+                    Task { await self.performOneShotHandshake() }
+                }
+            } else {
+                self.didSendConnectHandshake = false
+                if self.iosModeConfirmed { self.iosModeConfirmed = false }
+            }
+        }
+
+        transport.onPacketLogged = { [weak self] entry in
+            self?.logStore.append(entry)
+        }
+
+        transport.onPacketReceived = { [weak self] arm, data in
+            guard let self else { return }
+            if let event = G1Event.parse(arm: arm, data: data) {
+                self.handleEvent(event)
+            } else {
+                Task { await self.commandQueue.deliver(arm: arm, data: data) }
+            }
+        }
+    }
+
+    private func observeSystemPowerAndThermal() {
+        let center = NotificationCenter.default
+        let powerToken = center.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            Task { @MainActor [weak self] in
+                guard let self, self.isLowPowerMode != lowPower else { return }
+                self.isLowPowerMode = lowPower
+            }
+        }
+        let thermalToken = center.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            let state = ProcessInfo.processInfo.thermalState
+            Task { @MainActor [weak self] in
+                guard let self, self.thermalState != state else { return }
+                self.thermalState = state
+            }
+        }
+        systemObservers = [powerToken, thermalToken]
+    }
+
+    /// Runs once per dual-arm connect inside a background task guard — zero repeating timers.
+    private func performOneShotHandshake() async {
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "G1ConnectHandshake") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+            }
+        }
+
+        // Critical: declare iOS platform (`0x2C 0x02`) so `threads.c:2992` disables
+        // the 30 s idle disconnect. Retry briefly while SMP encryption settles.
+        var confirmed = false
+        for attempt in 0..<3 {
+            let ok = await commandQueue.send(
+                G1PacketCodec.getDeviceInfo(platform: .ios),
+                to: .both,
+                waitForAck: true,
+                timeout: .milliseconds(900)
+            )
+            if ok {
+                confirmed = true
+                break
+            }
+            if attempt < 2 {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        if iosModeConfirmed != confirmed {
+            iosModeConfirmed = confirmed
+        }
+
+        _ = await commandQueue.send(G1PacketCodec.mtuHandshake(), to: .both, waitForAck: true)
+        await syncClockOnce()
+        await pushWearDetection(wearDetectionEnabled)
+        await pushBrightness(level: brightnessLevel, auto: autoBrightness)
+    }
+
+    private func handleEvent(_ event: G1Event) {
+        if lastEvent != event {
+            lastEvent = event
+        }
+
+        var updatedBattery = battery
+        switch event {
+        case .glassesBattery(let arm, let pct):
+            if arm == .left { updatedBattery.leftPercent = pct }
+            else { updatedBattery.rightPercent = pct }
+        case .glassesCharging(let arm, let charging):
+            if arm == .left { updatedBattery.leftCharging = charging }
+            else { updatedBattery.rightCharging = charging }
+        case .caseBattery(let pct):
+            updatedBattery.casePercent = pct
+        case .caseCharging(let charging):
+            updatedBattery.caseCharging = charging
+        case .worn:
+            if wearState != .worn { wearState = .worn }
+        case .notWorn:
+            if wearState != .notWorn { wearState = .notWorn }
+        case .inCaseLidOpen:
+            if wearState != .inCaseLidOpen { wearState = .inCaseLidOpen }
+        case .inCaseLidClosed:
+            if wearState != .inCaseLidClosed { wearState = .inCaseLidClosed }
+        case .brightnessEcho(_, let level):
+            if brightnessLevel != level { brightnessLevel = level }
+        default:
+            break
+        }
+
+        if updatedBattery != battery {
+            battery = updatedBattery
+        }
+
+        for continuation in eventContinuations.values {
+            continuation.yield(event)
+        }
+    }
+}

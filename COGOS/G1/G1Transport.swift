@@ -1,0 +1,819 @@
+import Foundation
+import CoreBluetooth
+
+struct G1DiscoveredPair: Identifiable, Hashable, Sendable {
+    var id: String { channelNumber }
+    let channelNumber: String
+    let leftName: String
+    let rightName: String
+}
+
+struct G1PacketLogEntry: Identifiable, Sendable {
+    enum Direction: String, Sendable {
+        case tx = "TX"
+        case rx = "RX"
+    }
+
+    let id = UUID()
+    let timestamp: Date
+    let direction: Direction
+    let arm: G1Arm
+    let data: Data
+    let summary: String
+}
+
+enum G1ConnectionState: Equatable, Sendable {
+    case disconnected
+    case scanning
+    case connecting
+    case connected(name: String)
+
+    var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+
+    var label: String {
+        switch self {
+        case .disconnected: "Disconnected"
+        case .scanning: "Scanning"
+        case .connecting: "Connecting"
+        case .connected(let name): "Connected (\(name))"
+        }
+    }
+}
+
+/// Dual-arm CoreBluetooth transport running on a dedicated serial queue with
+/// proper state restoration, ANCS on the left arm, `didUpdateNotificationStateFor`
+/// readiness gating, dynamic ATT MTU reporting, and `canSendWriteWithoutResponse`
+/// backpressure.
+///
+/// Threading invariant: all mutable CoreBluetooth and flow-control state is
+/// accessed exclusively on `bleQueue`. Callbacks to observers dispatch to main.
+final class G1Transport: NSObject, @unchecked Sendable {
+    private enum StoreKey {
+        static let deviceName = "g1.lastDeviceName"
+        static let leftUUID = "g1.lastLeftUUID"
+        static let rightUUID = "g1.lastRightUUID"
+    }
+
+    private struct ReadyWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
+    private let bleQueue = DispatchQueue(label: "com.jackhu.cogos.g1.ble", qos: .userInitiated)
+    private let uartService = CBUUID(string: G1Identifiers.uartServiceUUIDString)
+    private let uartTX = CBUUID(string: G1Identifiers.uartTXCharacteristicUUIDString)
+    private let uartRX = CBUUID(string: G1Identifiers.uartRXCharacteristicUUIDString)
+
+    // Strictly `bleQueue`-confined state.
+    private var centralManager: CBCentralManager!
+    private var discoveredPairs: [String: (left: CBPeripheral?, right: CBPeripheral?)] = [:]
+    private var restoredPeripherals: [(arm: G1Arm?, peripheral: CBPeripheral)] = []
+    private var currentDeviceName: String?
+    private var shouldReconnect = false
+    private var pendingReconnect = false
+
+    private var leftPeripheral: CBPeripheral?
+    private var rightPeripheral: CBPeripheral?
+    private var leftTX: CBCharacteristic?
+    private var rightTX: CBCharacteristic?
+    private var leftRX: CBCharacteristic?
+    private var rightRX: CBCharacteristic?
+    private var leftReady = false
+    private var rightReady = false
+    private var leftMaxWriteLen: Int?
+    private var rightMaxWriteLen: Int?
+    private var writeReadyWaiters: [G1Arm: ReadyWaiter] = [:]
+
+    // Observer callbacks (always invoked on main queue).
+    var onConnectionState: ((G1ConnectionState) -> Void)?
+    var onArmReadyChange: ((G1Arm, Bool) -> Void)?
+    var onArmDisconnected: ((G1Arm) -> Void)?
+    var onMaxWriteLengthChange: ((G1Arm, Int?) -> Void)?
+    var onDiscoveredPairs: (([G1DiscoveredPair]) -> Void)?
+    var onPacketReceived: ((G1Arm, Data) -> Void)?
+    var onPacketLogged: ((G1PacketLogEntry) -> Void)?
+    var onBluetoothState: ((CBManagerState) -> Void)?
+
+    override init() {
+        super.init()
+        centralManager = CBCentralManager(
+            delegate: self,
+            queue: bleQueue,
+            options: [
+                CBCentralManagerOptionRestoreIdentifierKey: G1Identifiers.centralRestoreIdentifier,
+                CBCentralManagerOptionShowPowerAlertKey: true
+            ]
+        )
+    }
+
+    // MARK: - Public API
+
+    func startScan() {
+        bleQueue.async { [weak self] in
+            guard let self, self.centralManager.state == .poweredOn else { return }
+            self.shouldReconnect = false
+            self.discoveredPairs.removeAll()
+            self.publishPairsOnQueue()
+            self.emitState(.scanning)
+            self.centralManager.scanForPeripherals(
+                withServices: nil,
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
+        }
+    }
+
+    func stopScan() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.centralManager.isScanning else { return }
+            self.centralManager.stopScan()
+            if !self.leftReady && !self.rightReady {
+                self.emitState(.disconnected)
+            }
+        }
+    }
+
+    func connect(channelNumber: String) {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            let key = "Pair_\(channelNumber)"
+            guard let pair = self.discoveredPairs[key],
+                  let left = pair.left,
+                  let right = pair.right else {
+                return
+            }
+            self.centralManager.stopScan()
+            self.currentDeviceName = key
+            self.shouldReconnect = true
+            self.resetPeripheralsOnQueue(failWaiters: true)
+            self.leftPeripheral = left
+            self.rightPeripheral = right
+            self.emitState(.connecting)
+            self.centralManager.connect(left, options: self.connectOptions(for: .left))
+            self.centralManager.connect(right, options: self.connectOptions(for: .right))
+        }
+    }
+
+    func disconnect() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            self.shouldReconnect = false
+            self.pendingReconnect = false
+            if let left = self.leftPeripheral {
+                self.centralManager.cancelPeripheralConnection(left)
+            }
+            if let right = self.rightPeripheral {
+                self.centralManager.cancelPeripheralConnection(right)
+            }
+            self.resetPeripheralsOnQueue(failWaiters: true)
+            self.emitArmReady(.left, false)
+            self.emitArmReady(.right, false)
+            self.emitMaxWriteLength(.left, nil)
+            self.emitMaxWriteLength(.right, nil)
+            self.emitArmDisconnected(.left)
+            self.emitArmDisconnected(.right)
+            self.emitState(.disconnected)
+        }
+    }
+
+    func reconnectLastDevice() {
+        bleQueue.async { [weak self] in
+            self?.reconnectLastDeviceOnQueue()
+        }
+    }
+
+    /// Returns the live minimum `maximumWriteValueLength(for: .withoutResponse)`
+    /// across `target` arms. Defaults to `182` only when disconnected (for preview),
+    /// and clamps to `>= 20` when connected so writes never exceed ATT MTU.
+    func maxWriteLength(for target: G1Target) -> Int {
+        bleQueue.sync {
+            let values: [Int] = target.arms.compactMap { arm in
+                let (p, cached) = arm == .left ? (leftPeripheral, leftMaxWriteLen) : (rightPeripheral, rightMaxWriteLen)
+                if let p, p.state == .connected {
+                    return max(20, p.maximumWriteValueLength(for: .withoutResponse))
+                }
+                return cached
+            }
+            guard let minVal = values.min() else {
+                return G1PacketCodec.defaultIOSMaxWriteLength
+            }
+            return max(20, minVal)
+        }
+    }
+
+    /// Writes `data` immediately if CoreBluetooth reports `canSendWriteWithoutResponse`.
+    /// Otherwise suspends until `peripheralIsReady(toSendWriteWithoutResponse:)`,
+    /// disconnect, or `timeout`.
+    @discardableResult
+    func writeWithBackpressure(
+        _ data: Data,
+        to arm: G1Arm,
+        log: Bool = true,
+        timeout: Duration = .seconds(2)
+    ) async -> Bool {
+        let ready = await waitUntilReadyToWrite(arm: arm, timeout: timeout)
+        guard ready else { return false }
+        return await withCheckedContinuation { cont in
+            bleQueue.async { [weak self] in
+                guard let self else {
+                    cont.resume(returning: false)
+                    return
+                }
+                let ok = self.performWriteOnQueue(data, to: arm, log: log)
+                cont.resume(returning: ok)
+            }
+        }
+    }
+
+    // MARK: - `bleQueue` Helpers
+
+    private func waitUntilReadyToWrite(arm: G1Arm, timeout: Duration) async -> Bool {
+        await withCheckedContinuation { cont in
+            bleQueue.async { [weak self] in
+                guard let self else {
+                    cont.resume(returning: false)
+                    return
+                }
+                let peripheral = arm == .left ? self.leftPeripheral : self.rightPeripheral
+                let tx = arm == .left ? self.leftTX : self.rightTX
+                guard let peripheral, tx != nil, peripheral.state == .connected else {
+                    cont.resume(returning: false)
+                    return
+                }
+                if peripheral.canSendWriteWithoutResponse {
+                    cont.resume(returning: true)
+                    return
+                }
+
+                // Replace any stale waiter for this arm.
+                if let prev = self.writeReadyWaiters.removeValue(forKey: arm) {
+                    prev.continuation.resume(returning: false)
+                }
+                let waiterID = UUID()
+                self.writeReadyWaiters[arm] = ReadyWaiter(id: waiterID, continuation: cont)
+
+                Task { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    self?.expireWriteReadyWaiter(arm: arm, waiterID: waiterID)
+                }
+            }
+        }
+    }
+
+    private func expireWriteReadyWaiter(arm: G1Arm, waiterID: UUID) {
+        bleQueue.async { [weak self] in
+            guard let self, let waiter = self.writeReadyWaiters[arm], waiter.id == waiterID else {
+                return
+            }
+            self.writeReadyWaiters.removeValue(forKey: arm)
+            waiter.continuation.resume(returning: false)
+        }
+    }
+
+    private func failAllWriteReadyWaiters(for arm: G1Arm? = nil) {
+        if let arm {
+            if let waiter = writeReadyWaiters.removeValue(forKey: arm) {
+                waiter.continuation.resume(returning: false)
+            }
+            return
+        }
+        let waiters = writeReadyWaiters.values
+        writeReadyWaiters.removeAll()
+        for waiter in waiters {
+            waiter.continuation.resume(returning: false)
+        }
+    }
+
+    @discardableResult
+    private func performWriteOnQueue(_ data: Data, to arm: G1Arm, log: Bool) -> Bool {
+        let (peripheral, char) = arm == .left ? (leftPeripheral, leftTX) : (rightPeripheral, rightTX)
+        guard let peripheral, let char, peripheral.state == .connected else { return false }
+        peripheral.writeValue(data, for: char, type: .withoutResponse)
+        if log {
+            emitLog(direction: .tx, arm: arm, data: data, summary: G1PacketCodec.describe(data))
+        }
+        return true
+    }
+
+    private func reconnectLastDeviceOnQueue() {
+        let defaults = UserDefaults.standard
+        guard let name = defaults.string(forKey: StoreKey.deviceName),
+              let leftStr = defaults.string(forKey: StoreKey.leftUUID),
+              let rightStr = defaults.string(forKey: StoreKey.rightUUID),
+              let leftID = UUID(uuidString: leftStr),
+              let rightID = UUID(uuidString: rightStr) else {
+            return
+        }
+        guard centralManager.state == .poweredOn else {
+            pendingReconnect = true
+            return
+        }
+
+        // First check peripherals already connected to iOS via ANCS (they don't advertise).
+        let connected = centralManager.retrieveConnectedPeripherals(withServices: [uartService])
+        let retrieved = centralManager.retrievePeripherals(withIdentifiers: [leftID, rightID])
+        let pool = connected + retrieved
+
+        let left = pool.first { $0.identifier == leftID }
+        let right = pool.first { $0.identifier == rightID }
+        guard let left, let right else { return }
+
+        discoveredPairs[name] = (left, right)
+        currentDeviceName = name
+        shouldReconnect = true
+        resetPeripheralsOnQueue(failWaiters: true)
+        leftPeripheral = left
+        rightPeripheral = right
+        emitState(.connecting)
+
+        for (side, peripheral) in [(G1Arm.left, left), (G1Arm.right, right)] {
+            peripheral.delegate = self
+            if peripheral.state == .connected {
+                attachOrDiscover(peripheral, arm: side)
+            } else {
+                centralManager.connect(peripheral, options: connectOptions(for: side))
+            }
+        }
+    }
+
+    private func drainRestoredPeripheralsOnQueue() {
+        guard !restoredPeripherals.isEmpty else { return }
+        let items = restoredPeripherals
+        restoredPeripherals.removeAll()
+
+        if let saved = UserDefaults.standard.string(forKey: StoreKey.deviceName) {
+            currentDeviceName = saved
+            shouldReconnect = true
+        }
+
+        var sawAny = false
+        for item in items {
+            let p = item.peripheral
+            let side = item.arm ?? resolveArmOnQueue(for: p)
+            guard let side else { continue }
+            sawAny = true
+            p.delegate = self
+            if side == .left { leftPeripheral = p } else { rightPeripheral = p }
+
+            if p.state == .connected {
+                attachOrDiscover(p, arm: side)
+            } else if shouldReconnect {
+                centralManager.connect(p, options: connectOptions(for: side))
+            }
+        }
+        if sawAny && !(leftReady && rightReady) {
+            emitState(.connecting)
+        }
+    }
+
+    private func attachOrDiscover(_ peripheral: CBPeripheral, arm: G1Arm) {
+        if let service = peripheral.services?.first(where: { $0.uuid == uartService }),
+           let chars = service.characteristics {
+            let tx = chars.first { $0.uuid == uartTX }
+            let rx = chars.first { $0.uuid == uartRX }
+            if let tx, let rx {
+                if arm == .left { leftTX = tx; leftRX = rx }
+                else { rightTX = tx; rightRX = rx }
+                if rx.isNotifying {
+                    markArmReadyOnQueue(arm, peripheral: peripheral)
+                } else {
+                    peripheral.setNotifyValue(true, for: rx)
+                }
+                return
+            }
+        }
+        peripheral.discoverServices([uartService])
+    }
+
+    private func markArmReadyOnQueue(_ arm: G1Arm, peripheral: CBPeripheral) {
+        let maxLen = max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))
+        if arm == .left {
+            leftReady = true
+            leftMaxWriteLen = maxLen
+        } else {
+            rightReady = true
+            rightMaxWriteLen = maxLen
+        }
+        emitMaxWriteLength(arm, maxLen)
+        emitArmReady(arm, true)
+        checkDualReadyOnQueue()
+    }
+
+    private func connectOptions(for arm: G1Arm) -> [String: Any] {
+        var options: [String: Any] = [
+            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+        ]
+        if arm.requiresANCS {
+            options[CBConnectPeripheralOptionRequiresANCS] = true
+        }
+        return options
+    }
+
+    private func resetPeripheralsOnQueue(failWaiters: Bool) {
+        if failWaiters {
+            failAllWriteReadyWaiters()
+        }
+        leftPeripheral = nil
+        rightPeripheral = nil
+        leftTX = nil
+        rightTX = nil
+        leftRX = nil
+        rightRX = nil
+        leftReady = false
+        rightReady = false
+        leftMaxWriteLen = nil
+        rightMaxWriteLen = nil
+    }
+
+    /// Resolves arm identity using saved UUIDs first (restored peripherals may have `name == nil`).
+    private func resolveArmOnQueue(for peripheral: CBPeripheral) -> G1Arm? {
+        if peripheral.identifier == leftPeripheral?.identifier { return .left }
+        if peripheral.identifier == rightPeripheral?.identifier { return .right }
+
+        let defaults = UserDefaults.standard
+        if let savedLeft = defaults.string(forKey: StoreKey.leftUUID),
+           peripheral.identifier.uuidString == savedLeft {
+            return .left
+        }
+        if let savedRight = defaults.string(forKey: StoreKey.rightUUID),
+           peripheral.identifier.uuidString == savedRight {
+            return .right
+        }
+
+        if let name = peripheral.name {
+            if name.contains(G1Arm.left.bleToken) { return .left }
+            if name.contains(G1Arm.right.bleToken) { return .right }
+        }
+        return nil
+    }
+
+    private func channelNumber(from name: String) -> String? {
+        let parts = name.split(separator: "_")
+        guard parts.count >= 2 else { return nil }
+        return String(parts[1])
+    }
+
+    private func checkDualReadyOnQueue() {
+        guard leftReady && rightReady, let name = currentDeviceName else { return }
+        if let lID = leftPeripheral?.identifier.uuidString,
+           let rID = rightPeripheral?.identifier.uuidString {
+            let defaults = UserDefaults.standard
+            defaults.set(name, forKey: StoreKey.deviceName)
+            defaults.set(lID, forKey: StoreKey.leftUUID)
+            defaults.set(rID, forKey: StoreKey.rightUUID)
+        }
+        emitState(.connected(name: name.replacingOccurrences(of: "Pair_", with: "G1 #")))
+    }
+
+    private func publishPairsOnQueue() {
+        let pairs = discoveredPairs.compactMap { key, val -> G1DiscoveredPair? in
+            guard let left = val.left, let right = val.right else { return nil }
+            return G1DiscoveredPair(
+                channelNumber: key.replacingOccurrences(of: "Pair_", with: ""),
+                leftName: left.name ?? "Left",
+                rightName: right.name ?? "Right"
+            )
+        }
+        .sorted { $0.channelNumber < $1.channelNumber }
+        DispatchQueue.main.async { [weak self] in
+            self?.onDiscoveredPairs?(pairs)
+        }
+    }
+
+    private func emitState(_ state: G1ConnectionState) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onConnectionState?(state)
+        }
+    }
+
+    private func emitArmReady(_ arm: G1Arm, _ ready: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onArmReadyChange?(arm, ready)
+        }
+    }
+
+    private func emitArmDisconnected(_ arm: G1Arm) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onArmDisconnected?(arm)
+        }
+    }
+
+    private func emitMaxWriteLength(_ arm: G1Arm, _ value: Int?) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onMaxWriteLengthChange?(arm, value)
+        }
+    }
+
+    private func emitLog(direction: G1PacketLogEntry.Direction, arm: G1Arm, data: Data, summary: String) {
+        let entry = G1PacketLogEntry(
+            timestamp: Date(),
+            direction: direction,
+            arm: arm,
+            data: data,
+            summary: summary
+        )
+        DispatchQueue.main.async { [weak self] in
+            self?.onPacketLogged?(entry)
+        }
+    }
+}
+
+// MARK: - CBCentralManagerDelegate
+
+extension G1Transport: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let state = central.state
+        DispatchQueue.main.async { [weak self] in
+            self?.onBluetoothState?(state)
+        }
+        guard state == .poweredOn else { return }
+
+        if !restoredPeripherals.isEmpty {
+            pendingReconnect = false
+            drainRestoredPeripheralsOnQueue()
+        } else if pendingReconnect {
+            pendingReconnect = false
+            reconnectLastDeviceOnQueue()
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        // Do NOT call discoverServices/connect here — BT may not be `.poweredOn` yet.
+        guard let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] else {
+            return
+        }
+        restoredPeripherals = peripherals.map { p in
+            p.delegate = self
+            return (arm: resolveArmOnQueue(for: p), peripheral: p)
+        }
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
+        guard let name = peripheral.name, name.contains("Even G1"),
+              let channel = channelNumber(from: name) else {
+            return
+        }
+        let key = "Pair_\(channel)"
+        var entry = discoveredPairs[key] ?? (nil, nil)
+        if name.contains(G1Arm.left.bleToken) {
+            entry.left = peripheral
+        } else if name.contains(G1Arm.right.bleToken) {
+            entry.right = peripheral
+        }
+        discoveredPairs[key] = entry
+        if entry.left != nil && entry.right != nil {
+            publishPairsOnQueue()
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.delegate = self
+        let side = resolveArmOnQueue(for: peripheral)
+        if let side {
+            if side == .left { leftPeripheral = peripheral }
+            else { rightPeripheral = peripheral }
+            attachOrDiscover(peripheral, arm: side)
+        } else {
+            peripheral.discoverServices([uartService])
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        if let side = resolveArmOnQueue(for: peripheral) {
+            failAllWriteReadyWaiters(for: side)
+            emitMaxWriteLength(side, nil)
+            emitArmReady(side, false)
+            emitArmDisconnected(side)
+        }
+        emitState(.disconnected)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        let side = resolveArmOnQueue(for: peripheral)
+        if let side {
+            failAllWriteReadyWaiters(for: side)
+            if side == .left {
+                leftReady = false
+                leftTX = nil
+                leftRX = nil
+                leftMaxWriteLen = nil
+            } else {
+                rightReady = false
+                rightTX = nil
+                rightRX = nil
+                rightMaxWriteLen = nil
+            }
+            emitMaxWriteLength(side, nil)
+            emitArmReady(side, false)
+            emitArmDisconnected(side)
+        }
+        emitState(.disconnected)
+        if shouldReconnect {
+            central.connect(peripheral, options: connectOptions(for: side ?? .right))
+        }
+    }
+}
+
+// MARK: - CBPeripheralDelegate
+
+extension G1Transport: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil, let services = peripheral.services else { return }
+        for service in services where service.uuid == uartService {
+            peripheral.discoverCharacteristics([uartTX, uartRX], for: service)
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil, let chars = service.characteristics, let side = resolveArmOnQueue(for: peripheral) else {
+            return
+        }
+        for char in chars {
+            if char.uuid == uartTX {
+                if side == .left { leftTX = char } else { rightTX = char }
+            } else if char.uuid == uartRX {
+                if side == .left { leftRX = char } else { rightRX = char }
+                // Readiness is deferred until `didUpdateNotificationStateFor`.
+                peripheral.setNotifyValue(true, for: char)
+            }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil,
+              characteristic.uuid == uartRX,
+              characteristic.isNotifying,
+              let side = resolveArmOnQueue(for: peripheral) else {
+            return
+        }
+        let hasTX = (side == .left ? leftTX : rightTX) != nil
+        if hasTX {
+            markArmReadyOnQueue(side, peripheral: peripheral)
+        }
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard let side = resolveArmOnQueue(for: peripheral),
+              let waiter = writeReadyWaiters.removeValue(forKey: side) else {
+            return
+        }
+        waiter.continuation.resume(returning: true)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, let data = characteristic.value, !data.isEmpty,
+              let side = resolveArmOnQueue(for: peripheral) else {
+            return
+        }
+        let summary: String
+        if let event = G1Event.parse(arm: side, data: data) {
+            summary = event.summary
+        } else {
+            summary = G1PacketCodec.describe(data)
+        }
+        emitLog(direction: .rx, arm: side, data: data, summary: summary)
+        DispatchQueue.main.async { [weak self] in
+            self?.onPacketReceived?(side, data)
+        }
+    }
+}
+
+// MARK: - Command Queue Actor
+
+/// Serializes outbound commands per arm/opcode with unique waiter IDs,
+/// instant disconnect cancellation, and CoreBluetooth backpressure.
+actor G1CommandQueue {
+    private struct WaiterKey: Hashable {
+        let arm: G1Arm
+        let opcode: UInt8
+    }
+
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<G1AckStatus?, Never>
+    }
+
+    private let transport: G1Transport
+    private var waiters: [WaiterKey: Waiter] = [:]
+
+    init(transport: G1Transport) {
+        self.transport = transport
+    }
+
+    /// Feeds incoming non-event packets to resolve matching ACK waiters.
+    func deliver(arm: G1Arm, data: Data) {
+        guard let ack = G1PacketCodec.decodeAck(from: data) else { return }
+        let key = WaiterKey(arm: arm, opcode: ack.opcode)
+        guard let waiter = waiters.removeValue(forKey: key) else { return }
+        waiter.continuation.resume(returning: ack.status)
+    }
+
+    /// Immediately fails pending ACK waiters on disconnect so callers never hang.
+    func cancelAllWaiters(for arm: G1Arm? = nil) {
+        if let arm {
+            let matchingKeys = waiters.keys.filter { $0.arm == arm }
+            for key in matchingKeys {
+                if let waiter = waiters.removeValue(forKey: key) {
+                    waiter.continuation.resume(returning: nil)
+                }
+            }
+            return
+        }
+        let all = waiters.values
+        waiters.removeAll()
+        for waiter in all {
+            waiter.continuation.resume(returning: nil)
+        }
+    }
+
+    /// Sends a single packet to `.left`, `.right`, or `.both` (serial L→R).
+    @discardableResult
+    func send(
+        _ data: Data,
+        to target: G1Target = .both,
+        waitForAck: Bool = true,
+        timeout: Duration = .milliseconds(800)
+    ) async -> Bool {
+        var allSucceeded = true
+        for arm in target.arms {
+            if waitForAck, let opcode = data.first {
+                let status = await sendAndAwaitAck(data, arm: arm, opcode: opcode, timeout: timeout)
+                if status == .error || status == nil {
+                    allSucceeded = false
+                }
+            } else {
+                let dispatched = await transport.writeWithBackpressure(data, to: arm)
+                if !dispatched { allSucceeded = false }
+            }
+        }
+        return allSucceeded
+    }
+
+    /// Streams a `0x15` BMP upload sequence to both L and R using CoreBluetooth
+    /// `canSendWriteWithoutResponse` backpressure plus optional pacing for the
+    /// firmware's 30-slot `file_msgq` (`FILE_MSGQ_DEPTH = 30`).
+    @discardableResult
+    func sendBMP(
+        _ sequence: G1PacketCodec.BMPUploadSequence,
+        interChunkDelayMs: UInt64 = 3
+    ) async -> Bool {
+        for arm in G1Target.both.arms {
+            for (idx, chunk) in sequence.chunks.enumerated() {
+                let shouldLog = idx == 0 || idx == sequence.chunks.count - 1 || idx % 10 == 0
+                let ok = await transport.writeWithBackpressure(chunk, to: arm, log: shouldLog)
+                guard ok else { return false }
+                if interChunkDelayMs > 0 {
+                    try? await Task.sleep(nanoseconds: interChunkDelayMs * 1_000_000)
+                }
+            }
+        }
+
+        let finished = await send(sequence.finish, to: .both, waitForAck: true, timeout: .seconds(2))
+        guard finished else { return false }
+
+        return await send(sequence.show, to: .both, waitForAck: true, timeout: .seconds(2))
+    }
+
+    private func sendAndAwaitAck(
+        _ data: Data,
+        arm: G1Arm,
+        opcode: UInt8,
+        timeout: Duration
+    ) async -> G1AckStatus? {
+        let key = WaiterKey(arm: arm, opcode: opcode)
+        if let prev = waiters.removeValue(forKey: key) {
+            prev.continuation.resume(returning: nil)
+        }
+
+        let waiterID = UUID()
+        let result: G1AckStatus? = await withCheckedContinuation { continuation in
+            self.waiters[key] = Waiter(id: waiterID, continuation: continuation)
+
+            Task { [weak self] in
+                guard let self else { return }
+                let wrote = await self.transport.writeWithBackpressure(data, to: arm)
+                if !wrote {
+                    await self.expireWaiter(key: key, waiterID: waiterID)
+                    return
+                }
+                try? await Task.sleep(for: timeout)
+                await self.expireWaiter(key: key, waiterID: waiterID)
+            }
+        }
+        return result
+    }
+
+    private func expireWaiter(key: WaiterKey, waiterID: UUID) {
+        guard let current = waiters[key], current.id == waiterID else { return }
+        waiters.removeValue(forKey: key)
+        current.continuation.resume(returning: nil)
+    }
+}

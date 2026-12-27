@@ -15,7 +15,7 @@ A shared App Store Connect Team API Key with the Admin role (Team ID `GQNYY47R5M
 - `ASC_ISSUER_ID`
 - `ASC_KEY_PATH`
 
-The private key is `~/.appstoreconnect/private_keys/AuthKey_K4X55Z276B.p8` and must stay mode `600` (`chmod 600`).
+The private key is `~/.appstoreconnect/private_keys/AuthKey_4BX64TCG4Z.p8` and must stay mode `600` (`chmod 600`).
 
 Never commit, log, or print the `.p8` contents. Do not `cat`, `echo`, or paste the key. `*.p8` and `.appstoreconnect/` are in `.gitignore`. Do not copy the key into the repo.
 

@@ -4,24 +4,24 @@ struct ContentView: View {
     var body: some View {
         TabView {
             NavigationStack {
-                HomeView()
+                ConnectView()
             }
             .tabItem {
-                Label("Home", systemImage: "eyeglasses")
+                Label("Connect", systemImage: "eyeglasses")
             }
 
             NavigationStack {
-                HistoryListView()
+                DisplayHarnessView()
             }
             .tabItem {
-                Label("History", systemImage: "clock.arrow.circlepath")
+                Label("Display", systemImage: "rectangle.on.rectangle")
             }
 
             NavigationStack {
-                SettingsView()
+                PacketLogsView()
             }
             .tabItem {
-                Label("Settings", systemImage: "gearshape")
+                Label("Logs", systemImage: "waveform.path.ecg.text.clipboard")
             }
         }
     }

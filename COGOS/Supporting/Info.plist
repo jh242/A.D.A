@@ -35,51 +35,28 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>MinimumOSVersion</key>
-	<string>14.0</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSExceptionDomains</key>
-		<dict>
-			<key>jh-workstation</key>
-			<dict>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<true/>
-				<key>NSIncludesSubdomains</key>
-				<true/>
-			</dict>
-		</dict>
-	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>This app needs Bluetooth access to connect to your smart glasses.</string>
+	<string>A.D.A uses Bluetooth to connect to your Even Realities G1 smart glasses.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>This app needs Bluetooth access to connect to your smart glasses.</string>
-	<key>NSCalendarsUsageDescription</key>
-	<string>This app reads your calendar to show upcoming events on your glasses.</string>
-	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>This app reads your calendar to show upcoming events on your glasses and answer spoken questions about your schedule.</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>A.D.A needs background location so weather and nearby transit keep updating on your glasses while your phone is in your pocket.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>This app uses your location to show nearby contextual info on your glasses.</string>
+	<string>A.D.A uses Bluetooth to connect to your Even Realities G1 smart glasses.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>The app needs the microphone for speech recognition.</string>
+	<string>A.D.A uses the microphone for hands-free voice input.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>A.D.A uses headphone motion sensors to detect nod and shake gestures while the glasses display is active.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>The speech inquiry feature requires converting voice content to text and then returning the result to the device.</string>
+	<string>A.D.A uses speech recognition to transcribe voice input for your glasses.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
-		<string>location</string>
-		<string>fetch</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

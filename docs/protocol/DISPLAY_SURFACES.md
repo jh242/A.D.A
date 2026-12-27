@@ -1,0 +1,91 @@
+# Stock v1.66 Display Surfaces
+
+All four display paths below run on stock v1.66 firmware with **zero flashing**. Because inter-leg ESB sync does not relay display payloads, **write every surface packet sequence to both left (`L`) and right (`R`) arms**.
+
+## 1. Custom 1-bpp BMP (`0x15` / `0x20` / `0x16` / `0x18`)
+
+Source: `src/storage/file_storage.c`, `src/notify/demo_image.c`.
+
+Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto the full **576×136** active window.
+
+### BMP Format
+- Uncompressed 1-bpp Windows BMP, **576×136**, **bottom-up rows** (`y = 135` down to `0`).
+- Header: **62 bytes** = 14-byte `BITMAPFILEHEADER` + 40-byte `BITMAPINFOHEADER` + 8-byte 2-color `RGBQUAD` palette.
+- Stride: `(576 + 31) / 32 * 4 = 72` bytes/row (no extra padding needed).
+- Pixel data: `72 × 136 = 9792` bytes.
+- Total BMP size: `62 + 9792 = 9854` bytes.
+- **Polarity (`demo_image.c`):** `pixelto4bithex_for_flash(~buf[i], width, y)` inverts every source byte — **bit `0` = lit green pixel, bit `1` = dark/off pixel**. Use an `invert` toggle during hardware testing to confirm palette/polarity expectations.
+
+### Transfer Framing
+1. Prepend 4-byte **big-endian flash destination address** `0x001C0000` (`[0x00, 0x1C, 0x00, 0x00]`) to the raw BMP bytes:
+   `stream = [0x00, 0x1C, 0x00, 0x00] + bmpData` (`9858` bytes).
+2. Compute IEEE 802.3 **CRC-32** (`0xedb88320`, initial `0`, inverted input/output) over the **entire `stream`** (including the 4-byte address prefix!).
+   - `file_storage.c` updates `LAST_FILE_CRC` with `&msg.data[1], 4` first, then each flushed flash block.
+3. Split `stream` into chunks of up to **194 bytes** (chunk 0 carries the 4-byte address + up to 190 bytes of BMP; remaining chunks carry up to 194 bytes). Prefix each chunk with:
+   `[0x15, UInt8(chunkIndex & 0xFF), ...payload]`
+4. Finalize upload:
+   `[0x20, 0x0D, 0x0E]` (ACK `data[1] == 0xC9`)
+5. Verify CRC & display:
+   `[0x16, crcBE3, crcBE2, crcBE1, crcBE0]` (ACK `data[5] == 0xC9` on match, `0xCA` on mismatch)
+6. Hide / exit back to idle:
+   `[0x18]`
+
+## 2. Dashboard Custom Canvas (`0x06` sub `0x07` `DASHBOARD_SUB_PANE_CANVAS`)
+
+Source: `src/ble/ble_proto.c` (`DASHBOARD_SUB_PANE_CANVAS`).
+
+Injects a custom bitmap pane inside the firmware head-up dashboard (used by `citywalk`/map):
+- Bytes `0..8`: `[0x06, lenLo, lenHi, seq, 0x07, totalLo, totalHi, idxLo, idxHi]`
+- Single-packet header (`total == 1`):
+  - `data[9]`: `disp_mode` (`0` or `1`)
+  - `data[10]`: `area` (must be `4` for custom canvas)
+  - `data[11]`: `citywalk_mode` (`3` updates arrow/bitmap overlay)
+  - `data[12..13]`: LE `arrow_x` (rounded even; max `0x108` in mode 0, `0x158` in mode 1)
+  - `data[14..15]`: LE `arrow_y` (max `0x68`)
+  - `data[16...]`: bitmap payload written into `panoramic_map_buf`
+
+## 3. Hybrid Navigation Card (`0x0A` `BLE_CMD_NAVIGATION_INFO`)
+
+Source: `src/ble/ble_proto.c` (`BLE_CMD_NAVIGATION_INFO`), `src/ui/ui_navigation_map.c`.
+
+Structured card combining 5 firmware-rendered text slots with optional bitmap chunks (much faster than a full 9.8 KB BMP).
+
+- **Init (sub `0x00`):** `[0x0A, 0x06, 0x00, seq, 0x00, 0x01]`
+- **Text slots (sub `0x01`):**
+  `[0x0A, lenLo, lenHi, seq, 0x01, direction, xLo, xHi, yLo, yHi, eta\0, distance\0, road\0, turnDistance\0, speed\0]`
+  - `x` (`UInt16` LE) is bounds-checked `<= 488` (`0x1E8`).
+  - `y` (`UInt16` LE) is bounds-checked `<= 136` (`0x88`).
+  - No separator byte between `yHi` and `eta`.
+  - Strings are null-terminated UTF-8.
+- **Icon bitmap (sub `0x02`)** and **Map bitmap (sub `0x03`)**: chunked bitmap overlays.
+- **End (sub `0x05`):** `[0x0A, 0x06, 0x00, seq, 0x05, 0x01]`
+- Note: Master expects periodic sync within ~19 s while navigation card is open.
+
+## 4. Fast Text Surfaces (`0x4E`, `0x52`/`0x53`, `0x54`)
+
+### Paged Text (`0x4E` `BLE_CMD_TEXT_SET`)
+- Header per chunk (9 bytes): `[0x4E, seq, totalChunks, chunkIdx, screenStatus, posHi, posLo, currentPage, maxPage, ...utf8]`
+- **CRITICAL FIRMWARE BUG:** The receiver copies into a **480-byte buffer with NO bounds check**. Hosts MUST truncate UTF-8 to `<= 480` bytes on code-point boundaries.
+- Chunk payload max: 191 bytes (200-byte packet total).
+- Screen status high nibble controls tap forwarding & auto-dismiss:
+  - `0x31` (type 7): opens tap-enabled narrow layout (472 px), 16 s auto-dismiss, emits `F5 01` L/R taps.
+  - `0x51` (type 9): **pinned** tap-enabled layout (no auto-dismiss) when sent **after** `0x31`. Clean page swaps with no flash. *(Does nothing if sent directly from idle; overlays awkwardly if sent after `0x71`.)*
+  - `0x71` (type 15): full-width 576 px layout, single taps stay firmware-local.
+- Deferred final ACK from master: `4E C9 <seq> <totalChunks> <lastChunkIdx>` fires *after* redraw completes.
+
+### Live Word-by-Word Streaming (`0x52` / `0x53`)
+- Init: `[0x52, 0x06, 0x00, 0x00, 0x01, 0x01]`
+- Stop: `[0x52, 0x06, 0x00, seq, 0x01, 0x00]`
+- Text update: `[0x52, lenLo, lenHi, seq, 0x02, 0x02, 0x00, line, 0x00, confirmed(0/1), 0x00, 0x00, ...utf8, 0x0A]`
+  - Official app uses `line = 1` (`"\n"`) as cursor/header marker and `line = 2` for up to 3 visible wrapped lines (~43 chars/row).
+- Keepalive (**ONLY while `0x52` stream is active**): `[0x53, 0x06, 0x00, seq, op, data]` every 5 s resets the 30 s transcribe timeout.
+
+### Even AI v2 (`0x54`)
+- Sub `0x01`: state (`1` listening, `2` stop mic, `3` ready, `0` idle).
+- Sub `0x02` / `0x03` / `0x04`: framed text updates with LE length header.
+
+## Brightness Quirks (Verified in `1.66_exact`)
+
+1. **Auto-brightness suspended during task `0x10`:** Displaying `0x4E` or `0x15` forces `auto_brightness = 0` until `0x18` exits to idle. Re-send `[0x01, 0x00, 0x01]` after `0x18` if auto-brightness is desired and ever appears stuck.
+2. **Manual level acts as a floor under auto:** Sending `0x01 0x2A 0x01` locks brightness at 42 even with auto enabled. Always send `[0x01, 0x00, 0x01]` for full-range auto brightness.
+3. **Ambient light sensor is on the right arm only** (`opt3007`), and lux `0` reads as "no change" (covering with a finger won't dim).

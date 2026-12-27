@@ -1,0 +1,191 @@
+import Foundation
+
+/// Verified v1.66 BLE opcodes from `src/ble/ble_cmd.h`.
+enum G1Opcode: UInt8, Sendable, CaseIterable {
+    // PUT (0x01–0x27)
+    case brightnessSet = 0x01
+    case antiShakeSet = 0x02
+    case silentModeSet = 0x03
+    case notifWhitelistSet = 0x04
+    case debugControl = 0x05
+    case dashboardSet = 0x06
+    case countdownTimer = 0x07
+    case headUpActionSet = 0x08
+    case teleprompterInfo = 0x09
+    case navigationInfo = 0x0A
+    case headUpAngleSet = 0x0B
+    case translateSrcText = 0x0D
+    case microphoneSet = 0x0E
+    case translateDstText = 0x0F
+    case headUpCalibration = 0x10
+    case notifyEnable = 0x14
+    case fileUpload = 0x15
+    case bitmapShow = 0x16
+    case upgradeControl = 0x17
+    case bitmapHide = 0x18
+    case translateControl = 0x1C
+    case quickNoteControl = 0x1E
+    case tutorialControl = 0x1F
+    case fileUploadComplete = 0x20
+    case status = 0x22
+    case teleprompterSuspend = 0x24
+    case teleprompterPositionSet = 0x25
+    case hardwareSet = 0x26
+    case wearDetectionSet = 0x27
+
+    // GET (0x29–0x3F)
+    case brightnessGet = 0x29
+    case antiShakeGet = 0x2A
+    case silentModeGet = 0x2B
+    case deviceInfoGet = 0x2C
+    case macGet = 0x2D
+    case notifWhitelistGet = 0x2E
+    case headUpAngleGet = 0x32
+    case glassesSNGet = 0x33
+    case deviceSNGet = 0x34
+    case esbChannelGet = 0x35
+    case notifCountGet = 0x36
+    case timeSinceBootGet = 0x37
+    case ancsEnableGet = 0x38
+    case runningAppGet = 0x39
+    case wearDetectionGet = 0x3A
+    case rasterConfigGet = 0x3B
+    case notifAutoDisplayGet = 0x3C
+    case languageSet = 0x3D
+    case burialPointGet = 0x3E
+    case hardwareGet = 0x3F
+
+    // POST (0x47–0x56)
+    case btUnpair = 0x47
+    case post49 = 0x49
+    case syncDisplay = 0x4A
+    case notificationSend = 0x4B
+    case notificationClear = 0x4C
+    case mtuSet = 0x4D
+    case textSet = 0x4E
+    case notifAutoDisplaySet = 0x4F
+    case dashboardLockProbe = 0x50
+    case quickNoteUpdateTask = 0x51
+    case transcribeControl = 0x52
+    case transcribeStatus = 0x53
+    case evenAI = 0x54
+    case evenAIStatus = 0x55
+    case evenAIExit = 0x56
+
+    // Reports (glasses → phone)
+    case audioReport = 0xF1
+    case debugReport = 0xF4
+    case eventReport = 0xF5
+
+    var label: String {
+        switch self {
+        case .brightnessSet: "BRIGHTNESS_SET"
+        case .antiShakeSet: "ANTI_SHAKE_SET"
+        case .silentModeSet: "SILENT_MODE_SET"
+        case .notifWhitelistSet: "NOTIF_WHITELIST_SET"
+        case .debugControl: "DEBUG_CONTROL"
+        case .dashboardSet: "DASHBOARD_SET"
+        case .countdownTimer: "COUNTDOWN_TIMER"
+        case .headUpActionSet: "HEAD_UP_ACTION_SET"
+        case .teleprompterInfo: "TELEPROMPTER_INFO"
+        case .navigationInfo: "NAVIGATION_INFO"
+        case .headUpAngleSet: "HEAD_UP_ANGLE_SET"
+        case .translateSrcText: "TRANSLATE_SRC_TEXT"
+        case .microphoneSet: "MICROPHONE_SET"
+        case .translateDstText: "TRANSLATE_DST_TEXT"
+        case .headUpCalibration: "HEAD_UP_CALIBRATION"
+        case .notifyEnable: "NOTIFY_ENABLE"
+        case .fileUpload: "FILE_UPLOAD"
+        case .bitmapShow: "BITMAP_SHOW"
+        case .upgradeControl: "UPGRADE_CONTROL"
+        case .bitmapHide: "BITMAP_HIDE"
+        case .translateControl: "TRANSLATE_CONTROL"
+        case .quickNoteControl: "QUICK_NOTE_CONTROL"
+        case .tutorialControl: "TUTORIAL_CONTROL"
+        case .fileUploadComplete: "FILE_UPLOAD_COMPLETE"
+        case .status: "STATUS"
+        case .teleprompterSuspend: "TELEPROMPTER_SUSPEND"
+        case .teleprompterPositionSet: "TELEPROMPTER_POS_SET"
+        case .hardwareSet: "HARDWARE_SET"
+        case .wearDetectionSet: "WEAR_DETECTION_SET"
+        case .brightnessGet: "BRIGHTNESS_GET"
+        case .antiShakeGet: "ANTI_SHAKE_GET"
+        case .silentModeGet: "SILENT_MODE_GET"
+        case .deviceInfoGet: "DEVICE_INFO_GET"
+        case .macGet: "MAC_GET"
+        case .notifWhitelistGet: "NOTIF_WHITELIST_GET"
+        case .headUpAngleGet: "HEAD_UP_ANGLE_GET"
+        case .glassesSNGet: "GLASSES_SN_GET"
+        case .deviceSNGet: "DEVICE_SN_GET"
+        case .esbChannelGet: "ESB_CHANNEL_GET"
+        case .notifCountGet: "NOTIF_COUNT_GET"
+        case .timeSinceBootGet: "TIME_SINCE_BOOT_GET"
+        case .ancsEnableGet: "ANCS_ENABLE_GET"
+        case .runningAppGet: "RUNNING_APP_GET"
+        case .wearDetectionGet: "WEAR_DETECTION_GET"
+        case .rasterConfigGet: "RASTER_CONFIG_GET"
+        case .notifAutoDisplayGet: "NOTIF_AUTO_DISPLAY_GET"
+        case .languageSet: "LANGUAGE_SET"
+        case .burialPointGet: "BURIAL_POINT_GET"
+        case .hardwareGet: "HARDWARE_GET"
+        case .btUnpair: "BT_UNPAIR"
+        case .post49: "POST_49"
+        case .syncDisplay: "SYNC_DISPLAY"
+        case .notificationSend: "NOTIFICATION_SEND"
+        case .notificationClear: "NOTIFICATION_CLEAR"
+        case .mtuSet: "MTU_SET"
+        case .textSet: "TEXT_SET"
+        case .notifAutoDisplaySet: "NOTIF_AUTO_DISPLAY_SET"
+        case .dashboardLockProbe: "DASHBOARD_LOCK_PROBE"
+        case .quickNoteUpdateTask: "QUICK_NOTE_UPDATE"
+        case .transcribeControl: "LIVE_STREAM_TEXT"
+        case .transcribeStatus: "LIVE_STREAM_KEEPALIVE"
+        case .evenAI: "EVEN_AI"
+        case .evenAIStatus: "EVEN_AI_STATUS"
+        case .evenAIExit: "EVEN_AI_EXIT"
+        case .audioReport: "AUDIO_REPORT"
+        case .debugReport: "DEBUG_REPORT"
+        case .eventReport: "EVENT_REPORT"
+        }
+    }
+}
+
+/// Sub-commands for `0x06` (`BLE_CMD_DASHBOARD_SET`).
+enum G1DashboardSub: UInt8, Sendable {
+    case timeAndWeather = 0x01
+    case weatherOnly = 0x02
+    case calendarPane = 0x03
+    case stockPane = 0x04
+    case newsPane = 0x05
+    case paneMode = 0x06
+    case canvasPane = 0x07
+}
+
+/// Sub-commands for `0x26` (`BLE_CMD_HARDWARE_SET`).
+enum G1HardwareSub: UInt8, Sendable {
+    case userDataReset = 0x01
+    case heightDepth = 0x02
+    case giveMicTransmSem = 0x03
+    case lumGear = 0x04
+    case doubleTapAction = 0x05
+    case lumCoefficient = 0x06
+    case longPressEnable = 0x07
+    case micOnHeadUp = 0x08
+}
+
+/// Generic firmware acknowledgment status codes.
+enum G1AckStatus: UInt8, Sendable, Equatable {
+    case done = 0xC9
+    case error = 0xCA
+    case more = 0xCB
+}
+
+/// Screen status bytes for `0x4E` (`BLE_CMD_TEXT_SET`).
+enum G1TextScreenStatus: UInt8, Sendable, Equatable {
+    /// Opens tap-enabled narrow layout (type 7, 472 px, 16 s auto-dismiss).
+    case openTapSurface = 0x31
+    /// Pins tap-enabled layout (type 9, no auto-dismiss) when sent after `0x31`.
+    case pinTapSurface = 0x51
+    /// Full-width 576 px layout; single taps stay firmware-local.
+    case fullWidth = 0x71
+}

@@ -5,25 +5,8 @@
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
+      buildArchitectures = "Automatic"
       runPostActionsOnFailure = "NO">
-      <PreActions>
-         <ExecutionAction
-            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
-            <ActionContent
-               title = "Enable SwiftAgentMacros"
-               scriptText = "/bin/sh &quot;${SRCROOT}/ci_scripts/enable_swiftagent_macros.sh&quot;&#10;">
-               <EnvironmentBuildable>
-                  <BuildableReference
-                     BuildableIdentifier = "primary"
-                     BlueprintIdentifier = "35E6077B42B7402E18DB8D66"
-                     BuildableName = "COGOS.app"
-                     BlueprintName = "COGOS"
-                     ReferencedContainer = "container:COGOS.xcodeproj">
-                  </BuildableReference>
-               </EnvironmentBuildable>
-            </ActionContent>
-         </ExecutionAction>
-      </PreActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
@@ -36,6 +19,20 @@
                BlueprintIdentifier = "35E6077B42B7402E18DB8D66"
                BuildableName = "COGOS.app"
                BlueprintName = "COGOS"
+               ReferencedContainer = "container:COGOS.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "CCAFAB928D39904D54D477DC"
+               BuildableName = "COGOSTests.xctest"
+               BlueprintName = "COGOSTests"
                ReferencedContainer = "container:COGOS.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -92,8 +89,6 @@
             ReferencedContainer = "container:COGOS.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
-      <CommandLineArguments>
-      </CommandLineArguments>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
@@ -111,8 +106,6 @@
             ReferencedContainer = "container:COGOS.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
-      <CommandLineArguments>
-      </CommandLineArguments>
    </ProfileAction>
    <AnalyzeAction
       buildConfiguration = "Debug">
@@ -120,23 +113,5 @@
    <ArchiveAction
       buildConfiguration = "Release"
       revealArchiveInOrganizer = "YES">
-      <PreActions>
-         <ExecutionAction
-            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
-            <ActionContent
-               title = "Enable SwiftAgentMacros"
-               scriptText = "/bin/sh &quot;${SRCROOT}/ci_scripts/enable_swiftagent_macros.sh&quot;&#10;">
-               <EnvironmentBuildable>
-                  <BuildableReference
-                     BuildableIdentifier = "primary"
-                     BlueprintIdentifier = "35E6077B42B7402E18DB8D66"
-                     BuildableName = "COGOS.app"
-                     BlueprintName = "COGOS"
-                     ReferencedContainer = "container:COGOS.xcodeproj">
-                  </BuildableReference>
-               </EnvironmentBuildable>
-            </ActionContent>
-         </ExecutionAction>
-      </PreActions>
    </ArchiveAction>
 </Scheme>
