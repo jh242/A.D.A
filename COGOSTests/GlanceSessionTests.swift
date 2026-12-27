@@ -7,10 +7,12 @@ private final class FakeGlanceDisplay: GlanceDisplay {
     var canShowGlance = true
     var policy = GlancePolicy(quiet: false, conservingPower: false)
     var events: [String] = []
+    var boards: [ContextBoard] = []
     var write: () async -> Bool = { true }
     var cleared: (() -> Void)?
 
-    func showGlance(_ text: String) async -> Bool {
+    func showGlance(_ text: String, board: ContextBoard?) async -> Bool {
+        if let board { boards.append(board) }
         events.append(text)
         return await write()
     }
@@ -138,6 +140,54 @@ final class GlanceSessionTests: XCTestCase {
         XCTAssertEqual(display.events, ["a", "drained", "clear"])
         XCTAssertNil(session.selection)
         XCTAssertFalse(session.isOpen)
+    }
+
+    func testSourcesLoadOncePerWearGatedOpenAndUseTextUnderPowerLimits() async {
+        let display = FakeGlanceDisplay()
+        let session = makeSession(display)
+        var requests = 0
+        let board = ContextBoard("Station", rows: [.init("N", "Q 3m")])
+        session.customBoards = true
+        session.loadContext = {
+            requests += 1
+            return [GlanceCard(id: "station", board: board, expiresAt: Date().addingTimeInterval(30)),
+                    self.card("calendar")]
+        }
+        display.canShowGlance = false
+        await session.handle(.show)
+        XCTAssertEqual(requests, 0)
+        display.canShowGlance = true
+        await session.handle(.show)
+        await session.handle(.show)
+        await session.handle(.next)
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(display.events, [board.text, "calendar"])
+        await session.handle(.dismiss)
+        display.policy.conservingPower = true
+        await session.handle(.show)
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(display.events.last, board.text)
+        XCTAssertEqual(display.boards, [board])
+        await session.handle(.dismiss)
+    }
+
+    func testDismissCancelsPendingSourceAndCannotRelightGlasses() async {
+        let display = FakeGlanceDisplay()
+        let session = makeSession(display)
+        let started = expectation(description: "Started refresh")
+        session.loadContext = {
+            started.fulfill()
+            try? await Task.sleep(for: .seconds(3))
+            return [self.card("late")]
+        }
+        let opening = Task { await session.handle(.show) }
+        await fulfillment(of: [started], timeout: 1)
+        XCTAssertTrue(session.isOpen)
+        await session.handle(.dismiss)
+        let result = await opening.value
+        XCTAssertFalse(result.success)
+        XCTAssertNil(session.selection)
+        XCTAssertFalse(display.events.contains("late"))
     }
 
     func testHeadphoneMovementRequiresReturnAndRejectsStaleSamples() {

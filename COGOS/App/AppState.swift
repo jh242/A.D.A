@@ -13,6 +13,7 @@ final class AppState {
     let session: G1DeviceSession
     let display: G1DisplayController
     let glance: GlanceSession
+    let sources: ContextSources
     private let watch: WatchBridge
     @ObservationIgnored private var started = false
 
@@ -23,6 +24,9 @@ final class AppState {
         self.session = session
         let display = G1DisplayController(session: session)
         let glance = GlanceSession(display: display)
+        let sources = ContextSources(device: session)
+        self.sources = sources
+        glance.loadContext = { await sources.cardsForDisplay() }
         self.display = display
         self.glance = glance
         self.watch = WatchBridge(glance: glance)

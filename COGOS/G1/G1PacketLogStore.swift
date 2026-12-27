@@ -76,7 +76,17 @@ final class G1PacketLogStore {
             }
         }
 
-        entries.append(entry)
+        // Lab reports are shareable. Keep protocol headers for diagnosis,
+        // never a calendar title or a recoverable raster of a private card.
+        if entry.direction == .tx, let byte = entry.data.first,
+           byte == G1Opcode.textSet.rawValue || byte == G1Opcode.fileUpload.rawValue {
+            let header = byte == G1Opcode.textSet.rawValue ? 9 : 2
+            entries.append(G1PacketLogEntry(timestamp: entry.timestamp, direction: .tx, arm: entry.arm,
+                                            data: Data(entry.data.prefix(header)),
+                                            summary: "Display payload hidden (\(entry.data.count)B)"))
+        } else {
+            entries.append(entry)
+        }
         if entries.count > Self.maxEntries {
             entries.removeFirst(entries.count - Self.maxEntries)
         }

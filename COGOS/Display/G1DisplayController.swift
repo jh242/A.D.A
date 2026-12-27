@@ -51,6 +51,7 @@ final class G1DisplayController: GlanceDisplay {
 
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var uploadTask: Task<G1StereoUploadReport, Never>?
+    @ObservationIgnored private var boardBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var revision = 0
     private var clearing = false
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -90,20 +91,54 @@ final class G1DisplayController: GlanceDisplay {
                                 || batteries.contains { $0 <= 15 })
     }
 
-    func showGlance(_ text: String) async -> Bool {
-        guard canShowGlance else { return false }
+    func showGlance(_ text: String, board: ContextBoard?) async -> Bool {
+        guard canShowGlance, !Task.isCancelled else { return false }
         let maxWrite = session.transport.maxWriteLength(for: .both)
         guard maxWrite >= 25 else { return false }
+        activeSurface = .glance
+        if let board, !policy.conservingPower,
+           let image = G1CanvasRenderer.snapshotView(ContextBoardView(board: board)),
+           beginBoardLifetime() {
+            let start = Date()
+            let pixels = G1CanvasRenderer.extractGrayscale(from: image)
+            let sequence = await Task.detached(priority: .userInitiated) {
+                let data = G1CanvasRenderer.encodePanelBMP(from576x136: pixels)
+                return G1PacketCodec.bmpUploadSequence(bmpData: data, maxWriteLength: maxWrite)
+            }.value
+            guard canShowGlance, !Task.isCancelled else { return false }
+            let report = await upload(left: sequence, right: sequence, strategy: .parallel,
+                                      interChunkDelayMs: 14, postFinishDelayMs: 250,
+                                      encodeMs: Int(Date().timeIntervalSince(start) * 1000))
+            return report.succeeded && canShowGlance
+        }
         let packets = G1PacketCodec.textSetPackets(text: text, seq: session.nextSeq(),
                                                   status: .openTapSurface, maxWriteLength: maxWrite)
-        activeSurface = .glance
         let sent = await session.commandQueue.sendDisplayPackets(packets, confirmTextRedraw: true)
         return sent && canShowGlance
+    }
+
+    // Bitmap mode lacks the native text timeout. Request a bounded window
+    // for upload + explicit exit, falling back to text if iOS declines.
+    private func beginBoardLifetime() -> Bool {
+        if boardBackgroundTask == .invalid {
+            boardBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "G1Board") { [weak self] in
+                self?.glance?.submit(.dismiss)
+                self?.endBoardLifetime()
+            }
+        }
+        return boardBackgroundTask != .invalid
+    }
+
+    private func endBoardLifetime() {
+        guard boardBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(boardBackgroundTask)
+        boardBackgroundTask = .invalid
     }
 
     func clearGlance() async {
         guard activeSurface == .glance else { return }
         await clearSurface()
+        endBoardLifetime()
     }
 
     private var canStartLab: Bool {

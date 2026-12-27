@@ -8,6 +8,7 @@ struct GlanceCard: Identifiable, Equatable, Sendable {
     let pages: [String]
     let expiresAt: Date
     var attention: Attention = .ambient
+    var board: ContextBoard?
 
     func available(at now: Date) -> Bool {
         expiresAt > now && !pages.isEmpty && pages.allSatisfy {
@@ -35,7 +36,7 @@ struct GlancePolicy {
 protocol GlanceDisplay: AnyObject {
     var canShowGlance: Bool { get }
     var policy: GlancePolicy { get }
-    func showGlance(_ text: String) async -> Bool
+    func showGlance(_ text: String, board: ContextBoard?) async -> Bool
     func clearGlance() async
 }
 
@@ -59,6 +60,9 @@ final class GlanceSession {
     private let preferences: UserDefaults
     private let headphones = HeadphoneGestures()
     private var deck: [GlanceCard] = []
+    private var context: [GlanceCard] = []
+    var loadContext: (@MainActor () async -> [GlanceCard])?
+    private var loading: Task<[GlanceCard], Never>?
     private var writing: Task<Bool, Never>?
     private var expiry: Task<Void, Never>?
     private var headDown: Task<Void, Never>?
@@ -67,7 +71,10 @@ final class GlanceSession {
     private var lastInterruption: [String: GlanceCard] = [:]
     private(set) var selection: Selection?
     private(set) var status = "Ready"
-    var isOpen: Bool { writing != nil || selection != nil || closing }
+    var isOpen: Bool { loading != nil || writing != nil || selection != nil || closing }
+    var customBoards: Bool {
+        didSet { preferences.set(customBoards, forKey: "glance.customBoards") }
+    }
     var tiltEnabled: Bool {
         didSet { preferences.set(tiltEnabled, forKey: "glance.tilt") }
     }
@@ -81,6 +88,7 @@ final class GlanceSession {
     init(display: GlanceDisplay, preferences: UserDefaults = .standard) {
         self.display = display
         self.preferences = preferences
+        customBoards = preferences.bool(forKey: "glance.customBoards")
         tiltEnabled = preferences.bool(forKey: "glance.tilt")
         gesturesEnabled = preferences.bool(forKey: "glance.gestures")
     }
@@ -114,8 +122,19 @@ final class GlanceSession {
     func handle(_ command: GlanceCommand) async -> Result {
         if command == .dismiss { return await dismiss() }
         await reconcileDeadline()
+        guard loading == nil else { return Result(success: false, message: "Loading cards") }
+        if command == .show, !isOpen, let loadContext {
+            guard display.canShowGlance else { return fail("Wear connected glasses and clear lab surfaces") }
+            status = "Loading cards"
+            let task = Task { await loadContext() }
+            loading = task
+            let cards = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            if loading == task { loading = nil }
+            guard !task.isCancelled else { return Result(success: false, message: "Cancelled") }
+            context = cards
+        }
         let now = Date()
-        let available = deck.filter { $0.available(at: now) }
+        let available = (deck + context).filter { $0.available(at: now) }
         guard let first = available.first else { return fail("No current cards") }
         if command == .show {
             return await present(Selection(card: first, index: 0))
@@ -140,12 +159,13 @@ final class GlanceSession {
     }
 
     private func present(_ target: Selection) async -> Result {
-        guard !closing, writing == nil else { return Result(success: false, message: "Busy") }
+        guard !closing, loading == nil, writing == nil else { return Result(success: false, message: "Busy") }
         guard display.canShowGlance else { return fail("Wear connected glasses and clear lab surfaces") }
         if selection?.card.id == target.card.id, selection?.index == target.index, selection?.text == target.text {
             return Result(success: true, message: status)
         }
-        let task = Task { await display.showGlance(target.text) }
+        let board = customBoards && !display.policy.conservingPower ? target.card.board : nil
+        let task = Task { await display.showGlance(target.text, board: board) }
         writing = task
         let sent = await task.value
         guard !task.isCancelled else { return Result(success: false, message: "Cancelled") }
@@ -181,6 +201,9 @@ final class GlanceSession {
         expiry?.cancel()
         headDown?.cancel()
         headphones.stop()
+        loading?.cancel()
+        loading = nil
+        context = []
         writing?.cancel()
         // Allow an already-dispatched BLE write to drain before sending the exit.
         _ = await writing?.value
