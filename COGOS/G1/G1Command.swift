@@ -230,26 +230,79 @@ enum G1StereoEyeMask: String, Sendable, Equatable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// Per-arm result & timing snapshot for a mono or stereoscopic BMP upload.
+/// Per-arm result & phase timing snapshot for a mono or stereoscopic BMP upload.
 struct G1StereoUploadReport: Sendable, Equatable {
     let strategy: G1StereoUploadStrategy
     let durationMs: Int
+    let encodeMs: Int
+    let streamMs: Int
+    let finishAckMs: Int
+    let showAckMs: Int
     let leftSucceeded: Bool?
     let rightSucceeded: Bool?
     let leftCRC32: UInt32
     let rightCRC32: UInt32
     let leftChunks: Int
     let rightChunks: Int
+    let bytesTransferred: Int
+    let pacingMs: Int
 
     var succeeded: Bool {
         (leftSucceeded ?? true) && (rightSucceeded ?? true)
     }
 
+    var throughputKBps: Double {
+        let bleMs = max(1, streamMs + finishAckMs + showAckMs)
+        return (Double(bytesTransferred) / 1024.0) / (Double(bleMs) / 1000.0)
+    }
+
     var summary: String {
         let lText = leftSucceeded.map { $0 ? String(format: "OK(%08X)", leftCRC32) : "ERR" } ?? "SKIP"
         let rText = rightSucceeded.map { $0 ? String(format: "OK(%08X)", rightCRC32) : "ERR" } ?? "SKIP"
-        return "\(durationMs)ms · L:\(lText) · R:\(rText)"
+        return String(
+            format: "%dms (enc:%d tx:%d 20:%d 16:%d · %.1f KB/s) · L:%@ · R:%@",
+            durationMs, encodeMs, streamMs, finishAckMs, showAckMs, throughputKBps, lText, rText
+        )
     }
+}
+
+/// Structured performance measurement recorded for every Lab display or protocol probe.
+struct G1BenchmarkSample: Identifiable, Sendable, Equatable {
+    let id = UUID()
+    let timestamp: Date
+    let operation: String
+    let strategy: String
+    let totalMs: Int
+    let encodeMs: Int?
+    let streamMs: Int?
+    let finishAckMs: Int?
+    let showAckMs: Int?
+    let bytesTransferred: Int?
+    let succeeded: Bool
+    let detail: String
+
+    var throughputKBps: Double? {
+        guard let bytes = bytesTransferred, bytes > 0 else { return nil }
+        let transferMs = max(1, (streamMs ?? totalMs) + (finishAckMs ?? 0) + (showAckMs ?? 0))
+        return (Double(bytes) / 1024.0) / (Double(transferMs) / 1000.0)
+    }
+}
+
+/// Explicit CoreBluetooth, timeout, or firmware error captured separately from raw hex logs.
+struct G1DiagnosticError: Identifiable, Sendable, Equatable {
+    enum Category: String, Sendable {
+        case ble = "BLE"
+        case timeout = "TIMEOUT"
+        case firmware = "FW_ERR"
+        case backpressure = "BACKPRESSURE"
+        case render = "RENDER"
+    }
+
+    let id = UUID()
+    let timestamp: Date
+    let category: Category
+    let arm: G1Arm?
+    let message: String
 }
 
 /// Decoded structured readbacks from v1.66 GET / echo packets.

@@ -439,6 +439,13 @@ enum G1PacketCodec {
             return (opcode, data[start + 5] == 0xFF ? .error : .done)
         }
 
+        // `0x15` FILE_UPLOAD chunk mismatch returns [0x15, expectedChunkID, 0xCA] (`ble_proto.c:2833`).
+        if opcode == G1Opcode.fileUpload.rawValue,
+           data.count >= 3,
+           data[start + 2] == G1AckStatus.error.rawValue {
+            return (opcode, .error)
+        }
+
         // `0x16` BMP_SHOW returns [0x16, crc3, crc2, crc1, crc0, status, ...]
         // `0x26` HARDWARE_SET returns [0x26, 0x06, 0x00, seq, sub, status, ...]
         if (opcode == G1Opcode.bitmapShow.rawValue || opcode == G1Opcode.hardwareSet.rawValue),
@@ -471,6 +478,9 @@ enum G1PacketCodec {
     static func describe(_ data: Data) -> String {
         guard let first = data.first else { return "<empty>" }
         if let opcode = G1Opcode(rawValue: first) {
+            if opcode == .fileUpload, data.count >= 3, data[data.startIndex + 2] == G1AckStatus.error.rawValue {
+                return "FILE_UPLOAD SEQ ERR (expected chunk #\(data[data.startIndex + 1]))"
+            }
             if opcode == .fileUpload, data.count >= 2 {
                 return "\(opcode.label) chunk #\(data[data.startIndex + 1]) (\(data.count)B)"
             }

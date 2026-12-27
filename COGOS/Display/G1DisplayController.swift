@@ -108,31 +108,48 @@ final class G1DisplayController {
         }
 
         let maxWriteLen = session.transport.maxWriteLength(for: .both)
-        let start = Date()
+        let tEncode = Date()
 
         // Encode 1-bpp BMP and compute CRC-32 off the main thread.
         let seq = await Task.detached(priority: .userInitiated) {
             let bmp = G1CanvasRenderer.encodeBMP(grayscaleTopDown: gray, invert: invert)
             return G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: maxWriteLen)
         }.value
+        let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
 
         suppressCloseEvents(for: 0.4)
-        let ok = await session.commandQueue.sendBMP(seq)
-        lastTransferDurationMs = Int(Date().timeIntervalSince(start) * 1000)
-
-        if ok {
-            activeSurface = .customBMP
-            lastStatusMessage = String(
-                format: "BMP sent (%d chunks @ %dB, CRC %08X)",
-                seq.chunks.count,
-                maxWriteLen,
-                seq.crc32
+        let report = await session.commandQueue.sendStereoBMP(
+            left: seq,
+            right: seq,
+            strategy: .parallel,
+            interChunkDelayMs: 2,
+            encodeMs: encodeMs
+        )
+        lastTransferDurationMs = report.durationMs
+        session.logStore.recordBenchmark(
+            G1BenchmarkSample(
+                timestamp: Date(),
+                operation: "2D BMP (0x15)",
+                strategy: report.strategy.rawValue,
+                totalMs: report.durationMs,
+                encodeMs: report.encodeMs,
+                streamMs: report.streamMs,
+                finishAckMs: report.finishAckMs,
+                showAckMs: report.showAckMs,
+                bytesTransferred: report.bytesTransferred,
+                succeeded: report.succeeded,
+                detail: String(format: "%d pkts @ %dB · CRC %08X", seq.chunks.count, maxWriteLen, seq.crc32)
             )
+        )
+
+        if report.succeeded {
+            activeSurface = .customBMP
+            lastStatusMessage = "BMP sent: \(report.summary)"
             scheduleAutoDismiss(after: autoDismissAfter)
         } else {
-            lastStatusMessage = "BMP transfer failed or CRC mismatch"
+            lastStatusMessage = "BMP failed: \(report.summary)"
         }
-        return ok
+        return report.succeeded
     }
 
     /// Gate 0 Two-Speed Experiment: fires an instant `<60 ms` `0x4E` text toast and immediately
@@ -223,6 +240,7 @@ final class G1DisplayController {
 
         let leftMaxWrite = session.transport.maxWriteLength(for: .left)
         let rightMaxWrite = session.transport.maxWriteLength(for: .right)
+        let tEncode = Date()
 
         let (leftSeq, rightSeq) = await Task.detached(priority: .userInitiated) {
             let leftBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.leftPixels, invert: invert)
@@ -232,16 +250,37 @@ final class G1DisplayController {
                 G1PacketCodec.bmpUploadSequence(bmpData: rightBMP, maxWriteLength: rightMaxWrite)
             )
         }.value
+        let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
 
         suppressCloseEvents(for: 0.4)
         let report = await session.commandQueue.sendStereoBMP(
             left: leftSeq,
             right: rightSeq,
             strategy: strategy,
-            interChunkDelayMs: interChunkDelayMs
+            interChunkDelayMs: interChunkDelayMs,
+            encodeMs: encodeMs
         )
         lastStereoReport = report
         lastTransferDurationMs = report.durationMs
+        session.logStore.recordBenchmark(
+            G1BenchmarkSample(
+                timestamp: Date(),
+                operation: "Stereo: \(scene.shortName)",
+                strategy: "\(strategy.rawValue) (\(interChunkDelayMs)ms)",
+                totalMs: report.durationMs,
+                encodeMs: report.encodeMs,
+                streamMs: report.streamMs,
+                finishAckMs: report.finishAckMs,
+                showAckMs: report.showAckMs,
+                bytesTransferred: report.bytesTransferred,
+                succeeded: report.succeeded,
+                detail: String(
+                    format: "L:%@ R:%@",
+                    report.leftSucceeded.map { $0 ? String(format: "%08X", report.leftCRC32) : "ERR" } ?? "SKIP",
+                    report.rightSucceeded.map { $0 ? String(format: "%08X", report.rightCRC32) : "ERR" } ?? "SKIP"
+                )
+            )
+        )
 
         if report.succeeded {
             activeSurface = .stereoBMP(scene: scene.shortName)
@@ -302,9 +341,25 @@ final class G1DisplayController {
 
         _ = await session.commandQueue.send(initPkt, to: .both, waitForAck: true)
         let ok = await session.commandQueue.send(cardPkt, to: .both, waitForAck: false)
-        lastTransferDurationMs = Int(Date().timeIntervalSince(start) * 1000)
+        let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+        lastTransferDurationMs = elapsed
+        session.logStore.recordBenchmark(
+            G1BenchmarkSample(
+                timestamp: Date(),
+                operation: "Hybrid Card (0x0A)",
+                strategy: "Both (L→R)",
+                totalMs: elapsed,
+                encodeMs: nil,
+                streamMs: nil,
+                finishAckMs: nil,
+                showAckMs: nil,
+                bytesTransferred: (initPkt.count + cardPkt.count) * 2,
+                succeeded: ok,
+                detail: "x=\(x) y=\(y) dir=\(direction)"
+            )
+        )
         activeSurface = .hybridCard
-        lastStatusMessage = ok ? "Hybrid card sent" : "Hybrid card failed"
+        lastStatusMessage = ok ? "Hybrid card sent (\(elapsed) ms)" : "Hybrid card failed"
         return ok
     }
 
@@ -331,10 +386,26 @@ final class G1DisplayController {
         await sendTextPage(index: 0, status: .openTapSurface)
         try? await Task.sleep(for: .milliseconds(80))
         await sendTextPage(index: 0, status: .pinTapSurface)
-        lastTransferDurationMs = Int(Date().timeIntervalSince(start) * 1000)
+        let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+        lastTransferDurationMs = elapsed
+        session.logStore.recordBenchmark(
+            G1BenchmarkSample(
+                timestamp: Date(),
+                operation: "Paged Text (0x4E)",
+                strategy: "0x31 → 0x51",
+                totalMs: elapsed,
+                encodeMs: nil,
+                streamMs: nil,
+                finishAckMs: nil,
+                showAckMs: nil,
+                bytesTransferred: nil,
+                succeeded: true,
+                detail: "\(pages.count) pages pinned"
+            )
+        )
 
         activeSurface = .pagedText(page: 1, total: pages.count)
-        lastStatusMessage = "Paged text pinned — single tap L/R to scroll"
+        lastStatusMessage = "Paged text pinned (\(elapsed) ms) — single tap L/R to scroll"
         return true
     }
 

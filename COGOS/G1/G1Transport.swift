@@ -170,6 +170,7 @@ final class G1Transport: NSObject, @unchecked Sendable {
     var onDiscoveredPairs: (([G1DiscoveredPair]) -> Void)?
     var onPacketReceived: ((G1Arm, Data) -> Void)?
     var onPacketLogged: ((G1PacketLogEntry) -> Void)?
+    var onDiagnosticError: ((G1DiagnosticError) -> Void)?
     var onBluetoothState: ((CBManagerState) -> Void)?
 
     override init() {
@@ -368,7 +369,24 @@ final class G1Transport: NSObject, @unchecked Sendable {
                 return
             }
             self.writeReadyWaiters.removeValue(forKey: arm)
+            self.reportError(
+                category: .backpressure,
+                arm: arm,
+                message: "canSendWriteWithoutResponse timed out (BLE queue stalled)"
+            )
             waiter.continuation.resume(returning: false)
+        }
+    }
+
+    func reportError(category: G1DiagnosticError.Category, arm: G1Arm?, message: String) {
+        let err = G1DiagnosticError(
+            timestamp: Date(),
+            category: category,
+            arm: arm,
+            message: message
+        )
+        DispatchQueue.main.async { [weak self] in
+            self?.onDiagnosticError?(err)
         }
     }
 
@@ -772,7 +790,13 @@ extension G1Transport: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        if let side = resolveArmOnQueue(for: peripheral) {
+        let side = resolveArmOnQueue(for: peripheral)
+        reportError(
+            category: .ble,
+            arm: side,
+            message: "didFailToConnect (\(peripheral.name ?? peripheral.identifier.uuidString)): \(error?.localizedDescription ?? "unknown")"
+        )
+        if let side {
             failAllWriteReadyWaiters(for: side)
             emitMaxWriteLength(side, nil)
             emitArmReady(side, false)
@@ -783,6 +807,13 @@ extension G1Transport: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let side = resolveArmOnQueue(for: peripheral)
+        if let error {
+            reportError(
+                category: .ble,
+                arm: side,
+                message: "didDisconnectPeripheral (\(peripheral.name ?? peripheral.identifier.uuidString)): \(error.localizedDescription)"
+            )
+        }
         if let side {
             failAllWriteReadyWaiters(for: side)
             if side == .left {
@@ -811,14 +842,30 @@ extension G1Transport: CBCentralManagerDelegate {
 
 extension G1Transport: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let services = peripheral.services else { return }
+        if let error {
+            reportError(
+                category: .ble,
+                arm: resolveArmOnQueue(for: peripheral),
+                message: "didDiscoverServices failed: \(error.localizedDescription)"
+            )
+            return
+        }
+        guard let services = peripheral.services else { return }
         for service in services where service.uuid == uartService {
             peripheral.discoverCharacteristics([uartTX, uartRX], for: service)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics, let side = resolveArmOnQueue(for: peripheral) else {
+        if let error {
+            reportError(
+                category: .ble,
+                arm: resolveArmOnQueue(for: peripheral),
+                message: "didDiscoverCharacteristics failed: \(error.localizedDescription)"
+            )
+            return
+        }
+        guard let chars = service.characteristics, let side = resolveArmOnQueue(for: peripheral) else {
             return
         }
         for char in chars {
@@ -833,8 +880,15 @@ extension G1Transport: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil,
-              characteristic.uuid == uartRX,
+        if let error {
+            reportError(
+                category: .ble,
+                arm: resolveArmOnQueue(for: peripheral),
+                message: "didUpdateNotificationState failed: \(error.localizedDescription)"
+            )
+            return
+        }
+        guard characteristic.uuid == uartRX,
               characteristic.isNotifying,
               let side = resolveArmOnQueue(for: peripheral) else {
             return
@@ -854,7 +908,15 @@ extension G1Transport: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, let data = characteristic.value, !data.isEmpty,
+        if let error {
+            reportError(
+                category: .ble,
+                arm: resolveArmOnQueue(for: peripheral),
+                message: "didUpdateValue failed: \(error.localizedDescription)"
+            )
+            return
+        }
+        guard let data = characteristic.value, !data.isEmpty,
               let side = resolveArmOnQueue(for: peripheral) else {
             return
         }
@@ -968,25 +1030,42 @@ actor G1CommandQueue {
         left: G1PacketCodec.BMPUploadSequence,
         right: G1PacketCodec.BMPUploadSequence,
         strategy: G1StereoUploadStrategy = .parallel,
-        interChunkDelayMs: UInt64 = 2
+        interChunkDelayMs: UInt64 = 2,
+        encodeMs: Int = 0
     ) async -> G1StereoUploadReport {
         let start = Date()
         let leftOK: Bool?
         let rightOK: Bool?
+        var streamMs = 0
+        var finishAckMs = 0
+        var showAckMs = 0
+
+        let leftBytes = left.chunks.reduce(0) { $0 + $1.count } + left.finish.count + left.show.count
+        let rightBytes = right.chunks.reduce(0) { $0 + $1.count } + right.finish.count + right.show.count
+        let bytesTransferred: Int
 
         switch strategy {
         case .parallel:
+            bytesTransferred = leftBytes + rightBytes
+            let tStream = Date()
             async let lChunks = streamChunks(left.chunks, to: .left, interChunkDelayMs: interChunkDelayMs)
             async let rChunks = streamChunks(right.chunks, to: .right, interChunkDelayMs: interChunkDelayMs)
             let (lc, rc) = await (lChunks, rChunks)
+            streamMs = Int(Date().timeIntervalSince(tStream) * 1000)
+
             if lc && rc {
+                let tFin = Date()
                 async let lFin = sendArmStep(left.finish, arm: .left, timeout: .seconds(2))
                 async let rFin = sendArmStep(right.finish, arm: .right, timeout: .seconds(2))
                 let (lf, rf) = await (lFin, rFin)
+                finishAckMs = Int(Date().timeIntervalSince(tFin) * 1000)
+
                 if lf && rf {
+                    let tShow = Date()
                     async let lShow = sendArmStep(left.show, arm: .left, timeout: .seconds(2))
                     async let rShow = sendArmStep(right.show, arm: .right, timeout: .seconds(2))
                     let (ls, rs) = await (lShow, rShow)
+                    showAckMs = Int(Date().timeIntervalSince(tShow) * 1000)
                     leftOK = ls
                     rightOK = rs
                 } else {
@@ -999,59 +1078,100 @@ actor G1CommandQueue {
             }
 
         case .serialLeftThenRight:
+            bytesTransferred = leftBytes + rightBytes
+            let tStream = Date()
             let lc = await streamChunks(left.chunks, to: .left, interChunkDelayMs: interChunkDelayMs)
             let rc = await streamChunks(right.chunks, to: .right, interChunkDelayMs: interChunkDelayMs)
+            streamMs = Int(Date().timeIntervalSince(tStream) * 1000)
+
+            let tFin = Date()
             let lf = lc ? await sendArmStep(left.finish, arm: .left, timeout: .seconds(2)) : false
             let rf = rc ? await sendArmStep(right.finish, arm: .right, timeout: .seconds(2)) : false
+            finishAckMs = Int(Date().timeIntervalSince(tFin) * 1000)
+
+            let tShow = Date()
             let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(2)) : false
             let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(2)) : false
+            showAckMs = Int(Date().timeIntervalSince(tShow) * 1000)
             leftOK = ls
             rightOK = rs
 
         case .serialRightThenLeft:
+            bytesTransferred = leftBytes + rightBytes
+            let tStream = Date()
             let rc = await streamChunks(right.chunks, to: .right, interChunkDelayMs: interChunkDelayMs)
             let lc = await streamChunks(left.chunks, to: .left, interChunkDelayMs: interChunkDelayMs)
+            streamMs = Int(Date().timeIntervalSince(tStream) * 1000)
+
+            let tFin = Date()
             let rf = rc ? await sendArmStep(right.finish, arm: .right, timeout: .seconds(2)) : false
             let lf = lc ? await sendArmStep(left.finish, arm: .left, timeout: .seconds(2)) : false
+            finishAckMs = Int(Date().timeIntervalSince(tFin) * 1000)
+
+            let tShow = Date()
             let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(2)) : false
             let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(2)) : false
+            showAckMs = Int(Date().timeIntervalSince(tShow) * 1000)
             leftOK = ls
             rightOK = rs
 
         case .rawLeftOnly:
-            leftOK = await uploadFullSequenceToSingleArm(left, arm: .left, interChunkDelayMs: interChunkDelayMs)
+            bytesTransferred = leftBytes
+            let res = await uploadSingleArmTimed(left, arm: .left, interChunkDelayMs: interChunkDelayMs)
+            streamMs = res.streamMs
+            finishAckMs = res.finishAckMs
+            showAckMs = res.showAckMs
+            leftOK = res.ok
             rightOK = nil
 
         case .rawRightOnly:
+            bytesTransferred = rightBytes
+            let res = await uploadSingleArmTimed(right, arm: .right, interChunkDelayMs: interChunkDelayMs)
+            streamMs = res.streamMs
+            finishAckMs = res.finishAckMs
+            showAckMs = res.showAckMs
             leftOK = nil
-            rightOK = await uploadFullSequenceToSingleArm(right, arm: .right, interChunkDelayMs: interChunkDelayMs)
+            rightOK = res.ok
         }
 
-        let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+        let elapsed = Int(Date().timeIntervalSince(start) * 1000) + encodeMs
         return G1StereoUploadReport(
             strategy: strategy,
             durationMs: elapsed,
+            encodeMs: encodeMs,
+            streamMs: streamMs,
+            finishAckMs: finishAckMs,
+            showAckMs: showAckMs,
             leftSucceeded: leftOK,
             rightSucceeded: rightOK,
             leftCRC32: left.crc32,
             rightCRC32: right.crc32,
             leftChunks: left.chunks.count,
-            rightChunks: right.chunks.count
+            rightChunks: right.chunks.count,
+            bytesTransferred: bytesTransferred,
+            pacingMs: Int(interChunkDelayMs)
         )
     }
 
-    private func uploadFullSequenceToSingleArm(
+    private func uploadSingleArmTimed(
         _ sequence: G1PacketCodec.BMPUploadSequence,
         arm: G1Arm,
         interChunkDelayMs: UInt64
-    ) async -> Bool {
-        guard await streamChunks(sequence.chunks, to: arm, interChunkDelayMs: interChunkDelayMs) else {
-            return false
-        }
-        guard await sendArmStep(sequence.finish, arm: arm, timeout: .seconds(2)) else {
-            return false
-        }
-        return await sendArmStep(sequence.show, arm: arm, timeout: .seconds(2))
+    ) async -> (ok: Bool, streamMs: Int, finishAckMs: Int, showAckMs: Int) {
+        let tStream = Date()
+        let cOK = await streamChunks(sequence.chunks, to: arm, interChunkDelayMs: interChunkDelayMs)
+        let sMs = Int(Date().timeIntervalSince(tStream) * 1000)
+        guard cOK else { return (false, sMs, 0, 0) }
+
+        let tFin = Date()
+        let fOK = await sendArmStep(sequence.finish, arm: arm, timeout: .seconds(2))
+        let fMs = Int(Date().timeIntervalSince(tFin) * 1000)
+        guard fOK else { return (false, sMs, fMs, 0) }
+
+        let tShow = Date()
+        let shOK = await sendArmStep(sequence.show, arm: arm, timeout: .seconds(2))
+        let shMs = Int(Date().timeIntervalSince(tShow) * 1000)
+        return (shOK, sMs, fMs, shMs)
     }
 
     private func streamChunks(
@@ -1062,7 +1182,14 @@ actor G1CommandQueue {
         for (idx, chunk) in chunks.enumerated() {
             let shouldLog = idx == 0 || idx == chunks.count - 1 || idx % 15 == 0
             let ok = await transport.writeWithBackpressure(chunk, to: arm, log: shouldLog)
-            guard ok else { return false }
+            guard ok else {
+                transport.reportError(
+                    category: .ble,
+                    arm: arm,
+                    message: "FILE_UPLOAD aborted at chunk #\(idx)/\(chunks.count)"
+                )
+                return false
+            }
             if interChunkDelayMs > 0 {
                 try? await Task.sleep(nanoseconds: interChunkDelayMs * 1_000_000)
             }
@@ -1087,6 +1214,7 @@ actor G1CommandQueue {
             prev.continuation.resume(returning: nil)
         }
 
+        let startedAt = Date()
         let waiterID = UUID()
         let result: G1AckStatus? = await withCheckedContinuation { continuation in
             self.waiters[key] = Waiter(id: waiterID, continuation: continuation)
@@ -1101,6 +1229,22 @@ actor G1CommandQueue {
                 try? await Task.sleep(for: timeout)
                 await self.expireWaiter(key: key, waiterID: waiterID)
             }
+        }
+
+        let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        let opName = G1Opcode(rawValue: opcode)?.label ?? String(format: "0x%02X", opcode)
+        if result == nil {
+            transport.reportError(
+                category: .timeout,
+                arm: arm,
+                message: "\(opName) ACK timeout after \(elapsedMs) ms"
+            )
+        } else if result == .error {
+            transport.reportError(
+                category: .firmware,
+                arm: arm,
+                message: "\(opName) returned firmware ERR (0xCA) in \(elapsedMs) ms"
+            )
         }
         return result
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct StereoLabView: View {
     private enum PreviewStyle: String, CaseIterable, Identifiable {
@@ -19,6 +20,7 @@ struct StereoLabView: View {
     @State private var interChunkDelayMs: Int = 2
     @State private var invertBMP = false
     @State private var autoSendOnAdjust = false
+    @State private var copiedReportFeedback = false
 
     var body: some View {
         Form {
@@ -217,7 +219,12 @@ struct StereoLabView: View {
             LabeledContent("Active Surface", value: display.activeSurface.label)
             if let report = display.lastStereoReport {
                 LabeledContent("Strategy", value: report.strategy.rawValue)
-                LabeledContent("Wall-Clock Time", value: "\(report.durationMs) ms")
+                LabeledContent("Wall-Clock Total", value: "\(report.durationMs) ms")
+                LabeledContent("Encode (BMP + CRC)", value: "\(report.encodeMs) ms")
+                LabeledContent("Stream (0x15)", value: "\(report.streamMs) ms")
+                LabeledContent("Flush ACK (0x20)", value: "\(report.finishAckMs) ms")
+                LabeledContent("Show ACK (0x16)", value: "\(report.showAckMs) ms")
+                LabeledContent("Throughput", value: String(format: "%.1f KB/s (%d B)", report.throughputKBps, report.bytesTransferred))
                 LabeledContent("Left Arm (0x16)", value: formatArmOutcome(ok: report.leftSucceeded, crc: report.leftCRC32, chunks: report.leftChunks))
                 LabeledContent("Right Arm (0x16)", value: formatArmOutcome(ok: report.rightSucceeded, crc: report.rightCRC32, chunks: report.rightChunks))
             }
@@ -225,6 +232,23 @@ struct StereoLabView: View {
                 Text(msg)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Button {
+                UIPasteboard.general.string = session.logStore.makeLabReport(
+                    session: session,
+                    activeSurfaceLabel: display.activeSurface.label
+                )
+                copiedReportFeedback = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copiedReportFeedback = false
+                }
+            } label: {
+                Label(
+                    copiedReportFeedback ? "Copied Full Lab Report!" : "Copy Full Lab Report",
+                    systemImage: copiedReportFeedback ? "checkmark.circle.fill" : "doc.on.doc"
+                )
             }
             if display.isBusy {
                 HStack {

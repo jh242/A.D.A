@@ -195,13 +195,31 @@ final class G1DeviceSession {
     }
 
     func queryAllReadbacksOnce() async {
-        _ = await commandQueue.send(G1PacketCodec.getDeviceInfo(platform: .ios), to: .right, waitForAck: true)
-        _ = await commandQueue.send(G1PacketCodec.getBrightness(), to: .right, waitForAck: true)
-        await querySilentModeOnce()
-        await queryHeadUpModeOnce()
-        _ = await commandQueue.send(G1PacketCodec.getHeadUpAngle(), to: .right, waitForAck: true)
-        await queryRasterConfigOnce()
-        await queryRunningAppOnce()
+        let start = Date()
+        let ok1 = await commandQueue.send(G1PacketCodec.getDeviceInfo(platform: .ios), to: .right, waitForAck: true)
+        let ok2 = await commandQueue.send(G1PacketCodec.getBrightness(), to: .right, waitForAck: true)
+        let ok3 = await commandQueue.send(G1PacketCodec.getSilentMode(), to: .right, waitForAck: true)
+        let ok4 = await commandQueue.send(G1PacketCodec.getHeadUpMode(seq: nextSeq()), to: .right, waitForAck: true)
+        let ok5 = await commandQueue.send(G1PacketCodec.getHeadUpAngle(), to: .right, waitForAck: true)
+        let ok6 = await commandQueue.send(G1PacketCodec.getRasterConfig(), to: .right, waitForAck: true)
+        let ok7 = await commandQueue.send(G1PacketCodec.getRunningApp(seq: nextSeq()), to: .right, waitForAck: true)
+        let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+        let passed = [ok1, ok2, ok3, ok4, ok5, ok6, ok7].filter { $0 }.count
+        logStore.recordBenchmark(
+            G1BenchmarkSample(
+                timestamp: Date(),
+                operation: "Probe: All 7 Readbacks",
+                strategy: "Serial GET (R)",
+                totalMs: elapsed,
+                encodeMs: nil,
+                streamMs: nil,
+                finishAckMs: nil,
+                showAckMs: nil,
+                bytesTransferred: nil,
+                succeeded: passed == 7,
+                detail: "\(passed)/7 ACKed"
+            )
+        )
     }
 
     func resetHeadTiltCounters() {
@@ -267,6 +285,10 @@ final class G1DeviceSession {
 
         transport.onPacketLogged = { [weak self] entry in
             self?.logStore.append(entry)
+        }
+
+        transport.onDiagnosticError = { [weak self] error in
+            self?.logStore.recordError(error)
         }
 
         transport.onPacketReceived = { [weak self] arm, data in
