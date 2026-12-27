@@ -34,6 +34,18 @@ final class G1PacketCodecTests: XCTestCase {
             Array(G1PacketCodec.setRasterHeightAndDepth(previewOpen: true, heightGear: 12, distanceGear: 0, seq: 0x04)),
             [0x26, 0x08, 0x00, 0x04, 0x02, 0x01, 0x08, 0x01]
         )
+
+        // 0x26 sub 0x08 head-up mic disable (RAM-only; 1 = disabled) and 0x3F 0x08 readback
+        XCTAssertEqual(
+            Array(G1PacketCodec.setHeadUpMicDisabled(true, seq: 0x11)),
+            [0x26, 0x06, 0x00, 0x11, 0x08, 0x01]
+        )
+        XCTAssertEqual(
+            Array(G1PacketCodec.setHeadUpMicDisabled(false, seq: 0x12)),
+            [0x26, 0x06, 0x00, 0x12, 0x08, 0x00]
+        )
+        XCTAssertEqual(Array(G1PacketCodec.getHeadUpMicDisabled()), [0x3F, 0x08])
+        XCTAssertEqual(Array(G1PacketCodec.getSilentMode()), [0x2B])
     }
 
     func testDecodeResponseParsesFirmwareReadbacksAndAcks() {
@@ -62,6 +74,31 @@ final class G1PacketCodecTests: XCTestCase {
         let hwSetAck = Data([0x26, 0x06, 0x00, 0x04, 0x02, 0xC9])
         XCTAssertEqual(G1PacketCodec.decodeAck(from: hwSetAck)?.opcode, 0x26)
         XCTAssertEqual(G1PacketCodec.decodeAck(from: hwSetAck)?.status, .done)
+
+        let headUpMicSetAck = Data([0x26, 0x06, 0x00, 0x11, 0x08, 0xC9])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: headUpMicSetAck)?.opcode, 0x26)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: headUpMicSetAck)?.status, .done)
+
+        let headUpMicGet = Data([0x3F, 0x08, 0xC9, 0x01])
+        XCTAssertEqual(G1PacketCodec.decodeResponse(from: headUpMicGet), .headUpMicDisabled(true))
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: headUpMicGet)?.opcode, 0x3F)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: headUpMicGet)?.status, .done)
+
+        let headUpMicStillOn = Data([0x3F, 0x08, 0xC9, 0x00])
+        XCTAssertEqual(G1PacketCodec.decodeResponse(from: headUpMicStillOn), .headUpMicDisabled(false))
+
+        let headUpMicGetErr = Data([0x3F, 0x08, 0xCA, 0x00])
+        XCTAssertNil(G1PacketCodec.decodeResponse(from: headUpMicGetErr))
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: headUpMicGetErr)?.status, .error)
+    }
+
+    func testWearStateMapsFirmware2BWearBytes() {
+        XCTAssertEqual(G1WearState(firmwareWearByte: 0x06), .worn)
+        XCTAssertEqual(G1WearState(firmwareWearByte: 0x07), .notWorn)
+        XCTAssertEqual(G1WearState(firmwareWearByte: 0x08), .inCaseLidOpen)
+        XCTAssertEqual(G1WearState(firmwareWearByte: 0x0B), .inCaseLidClosed)
+        XCTAssertNil(G1WearState(firmwareWearByte: 0x00))
+        XCTAssertNil(G1WearState(firmwareWearByte: 0x09))
     }
 
     func testSetBrightnessAutoForcesZeroFloor() {

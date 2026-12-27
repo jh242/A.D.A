@@ -124,7 +124,7 @@ struct ConnectView: View {
         } header: {
             Text("Passive 0xF5 Telemetry")
         } footer: {
-            Text("Zero polling: battery, wear, and head-tilt update solely from firmware 0xF5 pushes.")
+            Text("Zero polling: battery and head-tilt update from firmware 0xF5 pushes. Wear is also read once with 0x2B on connect, because firmware does not re-send it after a reconnect.")
         }
     }
 
