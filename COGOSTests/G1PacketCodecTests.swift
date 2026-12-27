@@ -8,6 +8,11 @@ final class G1PacketCodecTests: XCTestCase {
         XCTAssertEqual(Array(G1PacketCodec.getDeviceInfo(platform: .android)), [0x2C, 0x01])
     }
 
+    func testGetRunningAppEmitsFiveByteLittleEndianFrame() {
+        XCTAssertEqual(Array(G1PacketCodec.getRunningApp()), [0x39, 0x05, 0x00, 0x00, 0x00])
+        XCTAssertEqual(Array(G1PacketCodec.getRunningApp(seq: 0x12)), [0x39, 0x05, 0x00, 0x12, 0x00])
+    }
+
     func testSetBrightnessAutoForcesZeroFloor() {
         let pkt = G1PacketCodec.setBrightness(level: 35, auto: true)
         XCTAssertEqual(Array(pkt), [0x01, 0x00, 0x01])
@@ -185,5 +190,59 @@ final class G1PacketCodecTests: XCTestCase {
         let evenAI = Data([0x54, 0x0A, 0x00, 0x01, 0x03, 0x01, 0x00, 0x01, 0x00, 0xC9])
         XCTAssertEqual(G1PacketCodec.decodeAck(from: evenAI)?.opcode, 0x54)
         XCTAssertEqual(G1PacketCodec.decodeAck(from: evenAI)?.status, .done)
+    }
+}
+
+final class G1TransportAdoptionTests: XCTestCase {
+    func testParseArmIdentityRecognizesEvenG1VariantsAndRejectsOtherNUSDevices() {
+        XCTAssertEqual(
+            G1Transport.parseArmIdentity(from: "Even G1_74_L_571234"),
+            G1ParsedArmName(channelNumber: "74", arm: .left)
+        )
+        XCTAssertEqual(
+            G1Transport.parseArmIdentity(from: "Even G1_74_R_575678"),
+            G1ParsedArmName(channelNumber: "74", arm: .right)
+        )
+        XCTAssertEqual(
+            G1Transport.parseArmIdentity(from: "G1_09_L_123456"),
+            G1ParsedArmName(channelNumber: "09", arm: .left)
+        )
+        XCTAssertEqual(
+            G1Transport.parseArmIdentity(from: "Even_G1_12_R_999999"),
+            G1ParsedArmName(channelNumber: "12", arm: .right)
+        )
+
+        XCTAssertNil(G1Transport.parseArmIdentity(from: nil))
+        XCTAssertNil(G1Transport.parseArmIdentity(from: ""))
+        XCTAssertNil(G1Transport.parseArmIdentity(from: "Nordic_UART"))
+        XCTAssertNil(G1Transport.parseArmIdentity(from: "Pebble Index_01_L_001"))
+        XCTAssertNil(G1Transport.parseArmIdentity(from: "G1_L_123456"))
+    }
+
+    func testPairStoreFallsBackToLegacyV200KeysAndPersistsNormalizedV210Keys() throws {
+        let suiteName = "com.jackhu.cogos.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let leftID = UUID()
+        let rightID = UUID()
+
+        defaults.set("Pair_74", forKey: G1PairStore.legacyDeviceNameKey)
+        defaults.set(leftID.uuidString.lowercased(), forKey: G1PairStore.legacyLeftUUIDKey)
+        defaults.set(rightID.uuidString.lowercased(), forKey: G1PairStore.legacyRightUUIDKey)
+
+        let migrated = G1PairStore.load(from: defaults)
+        XCTAssertEqual(migrated, G1StoredPair(pairKey: "Pair_74", leftID: leftID, rightID: rightID))
+        XCTAssertEqual(G1PairStore.savedArm(for: leftID, defaults: defaults), .left)
+        XCTAssertEqual(G1PairStore.savedArm(for: rightID, defaults: defaults), .right)
+
+        let newLeft = UUID()
+        let newRight = UUID()
+        G1PairStore.save(pairKey: "G1 #88", leftID: newLeft, rightID: newRight, to: defaults)
+
+        let reloaded = G1PairStore.load(from: defaults)
+        XCTAssertEqual(reloaded, G1StoredPair(pairKey: "Pair_88", leftID: newLeft, rightID: newRight))
+        XCTAssertEqual(G1PairStore.savedArm(for: newLeft, defaults: defaults), .left)
+        XCTAssertEqual(G1PairStore.savedArm(for: newRight, defaults: defaults), .right)
     }
 }

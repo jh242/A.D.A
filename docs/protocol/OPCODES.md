@@ -85,7 +85,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 | `0x36` | `BLE_CMD_NOTIF_COUNT_GET` | Stored notification count. |
 | `0x37` | `BLE_CMD_TIME_SINCE_BOOT_GET` | Uptime. |
 | `0x38` | `BLE_CMD_ANCS_ENABLE_GET` | ANCS enable state. |
-| `0x39` | `BLE_CMD_RUNNING_APP_GET` | Currently active display task/screen ID. |
+| `0x39` | `BLE_CMD_RUNNING_APP_GET` | `[0x39, 0x05, 0x00, seq, 0x00]` — currently active display task/screen ID (`ble_proto.c:3350`). |
 | `0x3A` | `BLE_CMD_WEAR_DETECTION_GET` | Wear detection enabled flag. |
 | `0x3B` | `BLE_CMD_RASTER_CONFIG_GET` | Display raster config. |
 | `0x3C` | `BLE_CMD_NOTIF_AUTO_DISPLAY_GET` | Auto-display notification flag. |

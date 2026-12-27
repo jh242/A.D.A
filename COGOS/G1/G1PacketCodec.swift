@@ -67,8 +67,10 @@ enum G1PacketCodec {
         Data([G1Opcode.deviceInfoGet.rawValue, platform.rawValue])
     }
 
-    static func getRunningApp() -> Data {
-        Data([G1Opcode.runningAppGet.rawValue])
+    /// Queries the currently active display task/screen ID (`0x39`).
+    /// Per `ble_proto.c:3350`, requires a 5-byte LE length header.
+    static func getRunningApp(seq: UInt8 = 0) -> Data {
+        Data([G1Opcode.runningAppGet.rawValue, 0x05, 0x00, seq, 0x00])
     }
 
     /// On-demand diagnostic status query (`0x22`). Never poll periodically.

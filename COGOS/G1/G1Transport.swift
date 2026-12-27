@@ -43,6 +43,85 @@ enum G1ConnectionState: Equatable, Sendable {
     }
 }
 
+struct G1StoredPair: Equatable, Sendable {
+    let pairKey: String
+    let leftID: UUID
+    let rightID: UUID
+}
+
+struct G1ParsedArmName: Equatable, Sendable {
+    let channelNumber: String
+    let arm: G1Arm
+    var pairKey: String { "Pair_\(channelNumber)" }
+}
+
+enum G1PairStore {
+    static let deviceNameKey = "g1.lastDeviceName"
+    static let leftUUIDKey = "g1.lastLeftUUID"
+    static let rightUUIDKey = "g1.lastRightUUID"
+
+    // Legacy keys written by A.D.A <= 2.0.0 (`BluetoothManager.swift`).
+    static let legacyDeviceNameKey = "lastDeviceName"
+    static let legacyLeftUUIDKey = "lastLeftUUID"
+    static let legacyRightUUIDKey = "lastRightUUID"
+
+    static func normalizePairKey(_ rawName: String) -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("Pair_") {
+            return trimmed
+        }
+        if let parsed = G1Transport.parseArmIdentity(from: trimmed) {
+            return parsed.pairKey
+        }
+        let stripped = trimmed.replacingOccurrences(of: "G1 #", with: "")
+        return "Pair_\(stripped)"
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> G1StoredPair? {
+        let rawName = defaults.string(forKey: deviceNameKey)
+            ?? defaults.string(forKey: legacyDeviceNameKey)
+        let leftStr = defaults.string(forKey: leftUUIDKey)
+            ?? defaults.string(forKey: legacyLeftUUIDKey)
+        let rightStr = defaults.string(forKey: rightUUIDKey)
+            ?? defaults.string(forKey: legacyRightUUIDKey)
+        guard let rawName, !rawName.isEmpty,
+              let leftStr, let leftID = UUID(uuidString: leftStr),
+              let rightStr, let rightID = UUID(uuidString: rightStr) else {
+            return nil
+        }
+        return G1StoredPair(
+            pairKey: normalizePairKey(rawName),
+            leftID: leftID,
+            rightID: rightID
+        )
+    }
+
+    static func savedArm(for identifier: UUID, defaults: UserDefaults = .standard) -> G1Arm? {
+        let idString = identifier.uuidString
+        if let left = defaults.string(forKey: leftUUIDKey) ?? defaults.string(forKey: legacyLeftUUIDKey),
+           left.caseInsensitiveCompare(idString) == .orderedSame {
+            return .left
+        }
+        if let right = defaults.string(forKey: rightUUIDKey) ?? defaults.string(forKey: legacyRightUUIDKey),
+           right.caseInsensitiveCompare(idString) == .orderedSame {
+            return .right
+        }
+        return nil
+    }
+
+    static func save(
+        pairKey: String,
+        leftID: UUID,
+        rightID: UUID,
+        to defaults: UserDefaults = .standard
+    ) {
+        let normalized = normalizePairKey(pairKey)
+        defaults.set(normalized, forKey: deviceNameKey)
+        defaults.set(leftID.uuidString, forKey: leftUUIDKey)
+        defaults.set(rightID.uuidString, forKey: rightUUIDKey)
+    }
+}
+
 /// Dual-arm CoreBluetooth transport running on a dedicated serial queue with
 /// proper state restoration, ANCS on the left arm, `didUpdateNotificationStateFor`
 /// readiness gating, dynamic ATT MTU reporting, and `canSendWriteWithoutResponse`
@@ -51,12 +130,6 @@ enum G1ConnectionState: Equatable, Sendable {
 /// Threading invariant: all mutable CoreBluetooth and flow-control state is
 /// accessed exclusively on `bleQueue`. Callbacks to observers dispatch to main.
 final class G1Transport: NSObject, @unchecked Sendable {
-    private enum StoreKey {
-        static let deviceName = "g1.lastDeviceName"
-        static let leftUUID = "g1.lastLeftUUID"
-        static let rightUUID = "g1.lastRightUUID"
-    }
-
     private struct ReadyWaiter {
         let id: UUID
         let continuation: CheckedContinuation<Bool, Never>
@@ -74,6 +147,8 @@ final class G1Transport: NSObject, @unchecked Sendable {
     private var currentDeviceName: String?
     private var shouldReconnect = false
     private var pendingReconnect = false
+    private var autoAdoptPairKey: String?
+    private var autoAdoptScanToken = UUID()
 
     private var leftPeripheral: CBPeripheral?
     private var rightPeripheral: CBPeripheral?
@@ -109,14 +184,39 @@ final class G1Transport: NSObject, @unchecked Sendable {
         )
     }
 
+    /// Parses Even G1 BLE peripheral names (e.g. `"Even G1_74_L_571234"`, `"G1_74_R_575678"`).
+    /// Rejects unrelated Nordic UART devices that lack a G1 prefix and `_L_`/`_R_` token.
+    static func parseArmIdentity(from rawName: String?) -> G1ParsedArmName? {
+        guard let rawName else { return nil }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.contains("Even G1") || name.hasPrefix("G1_") || name.hasPrefix("Even_G1_") else {
+            return nil
+        }
+        let parts = name.split(separator: "_").map(String.init)
+        guard let armIdx = parts.firstIndex(where: { $0 == "L" || $0 == "R" }),
+              armIdx >= 1 else {
+            return nil
+        }
+        let channel = parts[armIdx - 1]
+        guard !channel.isEmpty, channel != "G1", channel != "Even G1" else {
+            return nil
+        }
+        let arm: G1Arm = parts[armIdx] == "L" ? .left : .right
+        return G1ParsedArmName(channelNumber: channel, arm: arm)
+    }
+
     // MARK: - Public API
 
     func startScan() {
         bleQueue.async { [weak self] in
             guard let self, self.centralManager.state == .poweredOn else { return }
             self.shouldReconnect = false
+            self.autoAdoptPairKey = nil
+            self.autoAdoptScanToken = UUID()
             self.discoveredPairs.removeAll()
             self.publishPairsOnQueue()
+            // Immediately surface G1 arms already connected to iOS via ANCS (they don't advertise).
+            _ = self.seedConnectedPeripheralsOnQueue()
             self.emitState(.scanning)
             self.centralManager.scanForPeripherals(
                 withServices: nil,
@@ -128,6 +228,8 @@ final class G1Transport: NSObject, @unchecked Sendable {
     func stopScan() {
         bleQueue.async { [weak self] in
             guard let self else { return }
+            self.autoAdoptPairKey = nil
+            self.autoAdoptScanToken = UUID()
             guard self.centralManager.isScanning else { return }
             self.centralManager.stopScan()
             if !self.leftReady && !self.rightReady {
@@ -145,15 +247,7 @@ final class G1Transport: NSObject, @unchecked Sendable {
                   let right = pair.right else {
                 return
             }
-            self.centralManager.stopScan()
-            self.currentDeviceName = key
-            self.shouldReconnect = true
-            self.resetPeripheralsOnQueue(failWaiters: true)
-            self.leftPeripheral = left
-            self.rightPeripheral = right
-            self.emitState(.connecting)
-            self.centralManager.connect(left, options: self.connectOptions(for: .left))
-            self.centralManager.connect(right, options: self.connectOptions(for: .right))
+            self.connectPairOnQueue(key: key, left: left, right: right)
         }
     }
 
@@ -162,6 +256,11 @@ final class G1Transport: NSObject, @unchecked Sendable {
             guard let self else { return }
             self.shouldReconnect = false
             self.pendingReconnect = false
+            self.autoAdoptPairKey = nil
+            self.autoAdoptScanToken = UUID()
+            if self.centralManager.isScanning {
+                self.centralManager.stopScan()
+            }
             if let left = self.leftPeripheral {
                 self.centralManager.cancelPeripheralConnection(left)
             }
@@ -298,31 +397,47 @@ final class G1Transport: NSObject, @unchecked Sendable {
         return true
     }
 
-    private func reconnectLastDeviceOnQueue() {
-        let defaults = UserDefaults.standard
-        guard let name = defaults.string(forKey: StoreKey.deviceName),
-              let leftStr = defaults.string(forKey: StoreKey.leftUUID),
-              let rightStr = defaults.string(forKey: StoreKey.rightUUID),
-              let leftID = UUID(uuidString: leftStr),
-              let rightID = UUID(uuidString: rightStr) else {
-            return
+    @discardableResult
+    private func ingestPeripheralOnQueue(
+        _ peripheral: CBPeripheral,
+        advertisedName: String? = nil
+    ) -> String? {
+        guard let parsed = Self.parseArmIdentity(from: advertisedName ?? peripheral.name) else {
+            return nil
         }
-        guard centralManager.state == .poweredOn else {
-            pendingReconnect = true
-            return
+        var entry = discoveredPairs[parsed.pairKey] ?? (nil, nil)
+        if parsed.arm == .left {
+            entry.left = peripheral
+        } else {
+            entry.right = peripheral
         }
+        discoveredPairs[parsed.pairKey] = entry
+        return (entry.left != nil && entry.right != nil) ? parsed.pairKey : nil
+    }
 
-        // First check peripherals already connected to iOS via ANCS (they don't advertise).
+    @discardableResult
+    private func seedConnectedPeripheralsOnQueue() -> [String] {
         let connected = centralManager.retrieveConnectedPeripherals(withServices: [uartService])
-        let retrieved = centralManager.retrievePeripherals(withIdentifiers: [leftID, rightID])
-        let pool = connected + retrieved
+        for peripheral in connected {
+            _ = ingestPeripheralOnQueue(peripheral)
+        }
+        let completeKeys = discoveredPairs.compactMap { key, pair in
+            (pair.left != nil && pair.right != nil) ? key : nil
+        }.sorted()
+        if !completeKeys.isEmpty {
+            publishPairsOnQueue()
+        }
+        return completeKeys
+    }
 
-        let left = pool.first { $0.identifier == leftID }
-        let right = pool.first { $0.identifier == rightID }
-        guard let left, let right else { return }
-
-        discoveredPairs[name] = (left, right)
-        currentDeviceName = name
+    private func connectPairOnQueue(key: String, left: CBPeripheral, right: CBPeripheral) {
+        autoAdoptPairKey = nil
+        autoAdoptScanToken = UUID()
+        if centralManager.isScanning {
+            centralManager.stopScan()
+        }
+        discoveredPairs[key] = (left, right)
+        currentDeviceName = key
         shouldReconnect = true
         resetPeripheralsOnQueue(failWaiters: true)
         leftPeripheral = left
@@ -339,13 +454,75 @@ final class G1Transport: NSObject, @unchecked Sendable {
         }
     }
 
+    private func reconnectLastDeviceOnQueue() {
+        guard centralManager.state == .poweredOn else {
+            pendingReconnect = true
+            return
+        }
+
+        // 1. Saved UUID reconnect (`g1.last*` with seamless fallback to v2.0.0 `last*`).
+        if let saved = G1PairStore.load() {
+            let connected = centralManager.retrieveConnectedPeripherals(withServices: [uartService])
+            let retrieved = centralManager.retrievePeripherals(withIdentifiers: [saved.leftID, saved.rightID])
+            let pool = connected + retrieved
+
+            let left = pool.first { $0.identifier == saved.leftID }
+            let right = pool.first { $0.identifier == saved.rightID }
+            if let left, let right {
+                connectPairOnQueue(key: saved.pairKey, left: left, right: right)
+                return
+            }
+        }
+
+        // 2. Zero-config OS-level BLE adoption: inspect G1 arms already connected to iOS
+        // via ANCS/`bluetoothd` even if UserDefaults were cleared or absent.
+        let completeKeys = seedConnectedPeripheralsOnQueue()
+        if completeKeys.count == 1,
+           let key = completeKeys.first,
+           let pair = discoveredPairs[key],
+           let left = pair.left,
+           let right = pair.right {
+            connectPairOnQueue(key: key, left: left, right: right)
+            return
+        }
+
+        // 3. Half-connected ANCS adoption: if iOS holds one arm (typically Left via ANCS)
+        // while its sibling dropped during an app update and is advertising, run a bounded
+        // 8 s scan to catch and auto-connect the sibling arm.
+        if completeKeys.isEmpty, discoveredPairs.count == 1, let halfKey = discoveredPairs.keys.first {
+            let token = UUID()
+            autoAdoptPairKey = halfKey
+            autoAdoptScanToken = token
+            emitState(.scanning)
+            centralManager.scanForPeripherals(
+                withServices: nil,
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
+            bleQueue.asyncAfter(deadline: .now() + .seconds(8)) { [weak self] in
+                guard let self,
+                      self.autoAdoptScanToken == token,
+                      self.autoAdoptPairKey == halfKey else {
+                    return
+                }
+                self.autoAdoptPairKey = nil
+                if self.centralManager.isScanning {
+                    self.centralManager.stopScan()
+                }
+                if !self.leftReady && !self.rightReady {
+                    self.emitState(.disconnected)
+                }
+            }
+        }
+    }
+
     private func drainRestoredPeripheralsOnQueue() {
         guard !restoredPeripherals.isEmpty else { return }
         let items = restoredPeripherals
         restoredPeripherals.removeAll()
 
-        if let saved = UserDefaults.standard.string(forKey: StoreKey.deviceName) {
-            currentDeviceName = saved
+        let saved = G1PairStore.load()
+        if let saved {
+            currentDeviceName = saved.pairKey
             shouldReconnect = true
         }
 
@@ -364,6 +541,33 @@ final class G1Transport: NSObject, @unchecked Sendable {
                 centralManager.connect(p, options: connectOptions(for: side))
             }
         }
+
+        if shouldReconnect, let saved, (leftPeripheral == nil || rightPeripheral == nil) {
+            let connected = centralManager.retrieveConnectedPeripherals(withServices: [uartService])
+            let retrieved = centralManager.retrievePeripherals(withIdentifiers: [saved.leftID, saved.rightID])
+            let pool = connected + retrieved
+            if leftPeripheral == nil, let left = pool.first(where: { $0.identifier == saved.leftID }) {
+                sawAny = true
+                left.delegate = self
+                leftPeripheral = left
+                if left.state == .connected {
+                    attachOrDiscover(left, arm: .left)
+                } else {
+                    centralManager.connect(left, options: connectOptions(for: .left))
+                }
+            }
+            if rightPeripheral == nil, let right = pool.first(where: { $0.identifier == saved.rightID }) {
+                sawAny = true
+                right.delegate = self
+                rightPeripheral = right
+                if right.state == .connected {
+                    attachOrDiscover(right, arm: .right)
+                } else {
+                    centralManager.connect(right, options: connectOptions(for: .right))
+                }
+            }
+        }
+
         if sawAny && !(leftReady && rightReady) {
             emitState(.connecting)
         }
@@ -433,37 +637,21 @@ final class G1Transport: NSObject, @unchecked Sendable {
         if peripheral.identifier == leftPeripheral?.identifier { return .left }
         if peripheral.identifier == rightPeripheral?.identifier { return .right }
 
-        let defaults = UserDefaults.standard
-        if let savedLeft = defaults.string(forKey: StoreKey.leftUUID),
-           peripheral.identifier.uuidString == savedLeft {
-            return .left
-        }
-        if let savedRight = defaults.string(forKey: StoreKey.rightUUID),
-           peripheral.identifier.uuidString == savedRight {
-            return .right
+        if let savedArm = G1PairStore.savedArm(for: peripheral.identifier) {
+            return savedArm
         }
 
-        if let name = peripheral.name {
-            if name.contains(G1Arm.left.bleToken) { return .left }
-            if name.contains(G1Arm.right.bleToken) { return .right }
+        if let parsed = Self.parseArmIdentity(from: peripheral.name) {
+            return parsed.arm
         }
         return nil
     }
 
-    private func channelNumber(from name: String) -> String? {
-        let parts = name.split(separator: "_")
-        guard parts.count >= 2 else { return nil }
-        return String(parts[1])
-    }
-
     private func checkDualReadyOnQueue() {
         guard leftReady && rightReady, let name = currentDeviceName else { return }
-        if let lID = leftPeripheral?.identifier.uuidString,
-           let rID = rightPeripheral?.identifier.uuidString {
-            let defaults = UserDefaults.standard
-            defaults.set(name, forKey: StoreKey.deviceName)
-            defaults.set(lID, forKey: StoreKey.leftUUID)
-            defaults.set(rID, forKey: StoreKey.rightUUID)
+        if let lID = leftPeripheral?.identifier,
+           let rID = rightPeripheral?.identifier {
+            G1PairStore.save(pairKey: name, leftID: lID, rightID: rID)
         }
         emitState(.connected(name: name.replacingOccurrences(of: "Pair_", with: "G1 #")))
     }
@@ -557,20 +745,17 @@ extension G1Transport: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        guard let name = peripheral.name, name.contains("Even G1"),
-              let channel = channelNumber(from: name) else {
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        guard let completedKey = ingestPeripheralOnQueue(peripheral, advertisedName: advertisedName) else {
             return
         }
-        let key = "Pair_\(channel)"
-        var entry = discoveredPairs[key] ?? (nil, nil)
-        if name.contains(G1Arm.left.bleToken) {
-            entry.left = peripheral
-        } else if name.contains(G1Arm.right.bleToken) {
-            entry.right = peripheral
-        }
-        discoveredPairs[key] = entry
-        if entry.left != nil && entry.right != nil {
-            publishPairsOnQueue()
+        publishPairsOnQueue()
+
+        if autoAdoptPairKey == completedKey,
+           let pair = discoveredPairs[completedKey],
+           let left = pair.left,
+           let right = pair.right {
+            connectPairOnQueue(key: completedKey, left: left, right: right)
         }
     }
 
