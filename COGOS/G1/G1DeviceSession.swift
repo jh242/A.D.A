@@ -51,6 +51,7 @@ final class G1DeviceSession {
     private(set) var autoBrightness: Bool = true
     private(set) var headUpAngle: Int = 25
     private(set) var wearDetectionEnabled: Bool = true
+    private(set) var firmwareDebugLogsEnabled: Bool = false
     private(set) var readbacks = G1ProtocolReadbacks()
     private(set) var lastEvent: G1Event?
     private(set) var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -192,6 +193,12 @@ final class G1DeviceSession {
     func queryRunningAppOnce() async {
         let pkt = G1PacketCodec.getRunningApp(seq: nextSeq())
         _ = await commandQueue.send(pkt, to: .right, waitForAck: true)
+    }
+
+    func setFirmwareDebugLogs(_ enabled: Bool) async {
+        firmwareDebugLogsEnabled = enabled
+        let pkt = G1PacketCodec.setFirmwareDebugLogs(enabled)
+        _ = await commandQueue.send(pkt, to: .both, waitForAck: false)
     }
 
     func queryAllReadbacksOnce() async {
@@ -346,6 +353,9 @@ final class G1DeviceSession {
             }
         }
 
+        // Let GATT notification & SMP encryption settle on the Left (ANCS) arm before first write.
+        try? await Task.sleep(for: .milliseconds(150))
+
         // Critical: declare iOS platform (`0x2C 0x02`) so `threads.c:2992` disables
         // the 30 s idle disconnect. Retry briefly while SMP encryption settles.
         var confirmed = false
@@ -369,11 +379,16 @@ final class G1DeviceSession {
         }
 
         _ = await commandQueue.send(G1PacketCodec.mtuHandshake(), to: .both, waitForAck: true)
-        await syncClockOnce()
-        await pushWearDetection(wearDetectionEnabled)
-        await pushBrightness(level: brightnessLevel, auto: autoBrightness)
+
+        // Read-only state queries on connect: avoid unconditional `0x27` / `0x01` / `0x06 0x01`
+        // writes here so `storage_commit_thread` (`file_storage.c:262-271`) does NOT arm its
+        // 5-second flash debounce loop and starve immediate BMP uploads.
+        _ = await commandQueue.send(G1PacketCodec.getBrightness(), to: .right, waitForAck: true)
         await queryHeadUpModeOnce()
         await queryRasterConfigOnce()
+        if readbacks.reportedAutoBrightness == false {
+            await pushBrightness(level: 0, auto: true)
+        }
     }
 
     private func applyResponsePayload(_ payload: G1ResponsePayload) {

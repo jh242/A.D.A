@@ -7,7 +7,8 @@ struct DisplayHarnessView: View {
     @State private var invertBMP = false
     @State private var frameMode: G1BMPFrameMode = .fullPanel640x200
     @State private var panelOriginY: Int = G1CanvasRenderer.defaultSafeOriginY
-    @State private var postFinishDelayMs: Int = 200
+    @State private var interChunkDelayMs: Int = 14
+    @State private var postFinishDelayMs: Int = 250
     @State private var customStatusDetail = "Zero-polling v1.66 stack ready."
     @State private var navX: Int = 200
     @State private var navY: Int = 18
@@ -92,7 +93,7 @@ struct DisplayHarnessView: View {
                 }
             }
         } footer: {
-            Text("Firmware framebuffer is 640×200 (16,062 B). Embedding the 576×136 canvas at (32, 32) matches stock UI and avoids top cutoff. Target <15–20% lit pixels.")
+            Text("Hardware-verified G1 #57 visible area is 638×152 (x=0..637, y=48..199). Embedding 576×136 at (31, 56) avoids both top cutoff and the 2-px right SPI drop. Target <15–20% lit pixels.")
         }
     }
 
@@ -105,16 +106,17 @@ struct DisplayHarnessView: View {
                 }
             }
             if frameMode == .fullPanel640x200 {
-                Stepper("Top Y Offset: \(panelOriginY) px", value: $panelOriginY, in: 0...64, step: 4)
+                Stepper("Top Y Offset: \(panelOriginY) px", value: $panelOriginY, in: 0...64, step: 2)
             }
-            Stepper("Post-0x20 Settle: \(postFinishDelayMs) ms", value: $postFinishDelayMs, in: 0...400, step: 25)
+            Stepper("Inter-Chunk Pacing: \(interChunkDelayMs) ms", value: $interChunkDelayMs, in: 0...24, step: 2)
+            Stepper("Post-0x20 Settle: \(postFinishDelayMs) ms", value: $postFinishDelayMs, in: 0...600, step: 50)
             Toggle("Invert BMP Polarity", isOn: $invertBMP)
 
             Button {
                 Task {
                     await display.showFullPanelRuler(
                         invert: invertBMP,
-                        interChunkDelayMs: 4,
+                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
                         postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
                     )
                 }
@@ -132,7 +134,7 @@ struct DisplayHarnessView: View {
                         invert: invertBMP,
                         frameMode: frameMode,
                         originY: panelOriginY,
-                        interChunkDelayMs: 4,
+                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
                         postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
                     )
                 }
@@ -150,7 +152,7 @@ struct DisplayHarnessView: View {
                         invert: invertBMP,
                         frameMode: frameMode,
                         originY: panelOriginY,
-                        interChunkDelayMs: 4,
+                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
                         postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
                     )
                 }
@@ -166,7 +168,7 @@ struct DisplayHarnessView: View {
                         invert: invertBMP,
                         frameMode: frameMode,
                         originY: panelOriginY,
-                        interChunkDelayMs: 4,
+                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
                         postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
                     )
                 }

@@ -26,8 +26,8 @@ enum G1CanvasRenderer {
     static let panelRowBytes = 80
     static let panelPixelDataSize = panelRowBytes * panelHeight
     static let panelBMPByteCount = headerSize + panelPixelDataSize
-    static let defaultSafeOriginX = 32
-    static let defaultSafeOriginY = 32
+    static let defaultSafeOriginX = 31
+    static let defaultSafeOriginY = 56
 
     private static let grayColorSpace = CGColorSpaceCreateDeviceGray()
 
@@ -251,12 +251,15 @@ enum G1CanvasRenderer {
         return Data(buffer)
     }
 
-    /// Generates a full `640×200` optical bounds ruler card to measure the exact visible pixel
-    /// coordinates inside each JBD013VGA waveguide (outer `640×200` box, dashed `(32, 32)` safe
-    /// `576×136` box, and `Y=0..192` / `X=0..608` tick labels).
+    /// Generates a full `640×200` optical bounds ruler card to verify visible waveguide
+    /// coordinates inside each JBD013VGA panel.
+    ///
+    /// Hardware-measured bounds on G1 #57 (`H:0/D:1`): `x = 0..637`, `y = 48..199` (`638×152`).
+    /// Columns `638..639` are dropped by the firmware SPI flush (`ui_even_ai.c:191`).
     static func makeFullPanelRulerPixels() -> [UInt8] {
         let w = panelWidth
         let h = panelHeight
+        let maxVisibleX = 637
         var buf = [UInt8](repeating: 0, count: w * h)
 
         func plot(_ x: Int, _ y: Int) {
@@ -291,47 +294,51 @@ enum G1CanvasRenderer {
             }
         }
 
-        // Full 640×200 panel outer border
-        hLine(0, w - 1, 0)
-        hLine(0, w - 1, h - 1)
+        // Visible 638×200 outer border (right edge at x=637 to avoid 2-px SPI flush drop)
+        hLine(0, maxVisibleX, 0)
+        hLine(0, maxVisibleX, h - 1)
         vLine(0, 0, h - 1)
-        vLine(w - 1, 0, h - 1)
+        vLine(maxVisibleX, 0, h - 1)
 
-        // Dashed stock safe window (32, 32) -> (607, 167) = 576×136
-        hLine(32, 607, 32, dash: 4)
-        hLine(32, 607, 167, dash: 4)
-        vLine(32, 32, 167, dash: 4)
-        vLine(607, 32, 167, dash: 4)
+        // Dashed measured top waveguide cutoff (y=48)
+        hLine(0, maxVisibleX, 48, dash: 3)
 
-        // Horizontal Y scanline ticks every 16 px (0..192) on both edges
+        // Dashed 576×136 safe window (31, 56) -> (606, 191)
+        hLine(defaultSafeOriginX, defaultSafeOriginX + width - 1, defaultSafeOriginY, dash: 4)
+        hLine(defaultSafeOriginX, defaultSafeOriginX + width - 1, defaultSafeOriginY + height - 1, dash: 4)
+        vLine(defaultSafeOriginX, defaultSafeOriginY, defaultSafeOriginY + height - 1, dash: 4)
+        vLine(defaultSafeOriginX + width - 1, defaultSafeOriginY, defaultSafeOriginY + height - 1, dash: 4)
+
+        // Horizontal Y scanline ticks every 16 px (0..192) on both edges (right shifted left of x=638)
         var y = 0
         while y <= 192 {
             hLine(1, 14, y)
-            hLine(w - 15, w - 2, y)
+            hLine(623, 636, y)
             let labelY = min(y + 1, h - 8)
             let label = String(format: "Y%d", y)
             drawText(label, x: 18, y: labelY)
-            drawText(label, x: w - 18 - (label.count * 6), y: labelY)
+            drawText(label, x: 619 - (label.count * 6), y: labelY)
             y += 16
         }
 
-        // Vertical X ticks along top (y=0) and bottom (y=199)
-        for x in [0, 32, 160, 320, 480, 608] {
+        // Vertical X ticks along top (y=0), measured y=48 edge, and bottom (y=199)
+        for x in [0, 31, 160, 319, 480, 606, 637] {
             vLine(x, 1, 10)
+            vLine(x, 49, 53)
             vLine(x, h - 11, h - 2)
-            if x >= 32 && x <= 480 {
+            if x >= 31 && x <= 480 {
                 let lbl = "X\(x)"
-                drawText(lbl, x: x + 2, y: 12)
                 drawText(lbl, x: x + 2, y: h - 18)
             }
         }
 
-        // Center reference cross & title inside safe window
-        hLine(290, 350, 100)
-        vLine(320, 74, 126)
-        drawText("640X200 PANEL RULER", x: 263, y: 54)
-        drawText("SAFE WINDOW (32,32) 576X136", x: 239, y: 138)
-        drawText("CENTER (320,100)", x: 272, y: 150)
+        // Center reference cross & readable annotations inside visible area (y=66..178)
+        hLine(289, 349, 124)
+        vLine(319, 104, 144)
+        drawText("VISIBLE 638X152 (X0..637 Y48..199)", x: 217, y: 74)
+        drawText("SAFE 576X136 AT (31,56)", x: 250, y: 90)
+        drawText("RIGHT EDGE X637", x: 496, y: 121)
+        drawText("CENTER (319,124)", x: 271, y: 152)
 
         return buf
     }

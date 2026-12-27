@@ -8,9 +8,13 @@ Source: `src/storage/file_storage.c`, `src/notify/demo_image.c`.
 
 Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto the full **576×136** active window.
 
-### BMP Format (Native `640×200` Framebuffer vs Logical `576×136` Window)
+### BMP Format (Native `640×200` Framebuffer vs Hardware-Verified `638×152` Visible Bounds)
 - **Full firmware framebuffer:** `GUI_SCREEN_WIDTH = 640`, `PANEL_FB_ROWS = 200` (`src/gui/gui.h:16-19`, `src/include/glasses_state.h:379`), matching `DEMO_IMAGE_SIZE = 0x3EBE` (`16,062 B` = `62 + 80 × 200`).
-- **Why bare `576×136` BMPs clip at the top:** Stock UI (`0x4E`, Dashboard, Notifications) places its `576×136` content inset at **`(gui_screen_x_offset = 32, gui_screen_y_offset = 32)`** (`src/gui/gui.c:1307-1327`). `get_demo_image_source_from_flash()` (`src/notify/demo_image.c:120-134`) bypasses both offsets and copies BMP rows straight into `panel_buffer[0..height-1]` at `(0, 0)`. Embedding the logical `576×136` canvas inside a **`640×200` 1-bpp BMP at `(32, 32)`** prevents top cutoff and clears rows `168..199`.
+- **Why bare `576×136` BMPs clip at the top:** Stock UI (`0x4E`, Dashboard, Notifications) places its `576×136` content inset at `(gui_screen_x_offset = 32, gui_screen_y_offset = 32)` (`src/gui/gui.c:1307-1327`). `get_demo_image_source_from_flash()` (`src/notify/demo_image.c:120-134`) bypasses both offsets and copies BMP rows straight into `panel_buffer[0..height-1]` at `(0, 0)`.
+- **Hardware-verified visible bounds (G1 #57, `H:0/D:1`, `v2.1.0 build 47` Ruler test):**
+  - **Vertical (`Y`):** **`48..199`** (`152 px` tall; rows `0..47` sit above the waveguide cutoff).
+  - **Horizontal (`X`):** **`0..637`** (`638 px` wide; columns `638..639` are dropped by the firmware SPI flush bug in `ui_even_ai.c:191` / `jbd_panel_flush.c:33`, where `x_end = 639` integer-divides `639 / 2 = 319` bytes).
+  - **Centered `576×136` safe origin:** **`(originX = 31, originY = 56)`** (`x = 31..606`, `y = 56..191` — 31 px L/R margins, 8 px T/B margins).
 - **Legacy `576×136` size:** `62 + 72 × 136 = 9,854` bytes (kept as a Lab toggle).
 - **Full `640×200` size:** `62 + 80 × 200 = 16,062` bytes (`90` chunks at `182 B` ATT MTU, well below the `255`-chunk `uint8_t` index cap).
 - **Header:** **62 bytes** = 14-byte `BITMAPFILEHEADER` + 40-byte `BITMAPINFOHEADER` + 8-byte 2-color `RGBQUAD` palette, bottom-up rows (`y = height - 1` down to `0`).
@@ -23,11 +27,13 @@ Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto t
    - `file_storage.c` updates `LAST_FILE_CRC` with `&msg.data[1], 4` first, then each flushed flash block.
 3. Split `stream` into chunks sized to the live ATT write limit (180 B payload at iOS's 182 B cap; firmware max 194 B). Prefix each chunk with:
    `[0x15, UInt8(chunkIndex & 0xFF), ...payload]`
+   - **Pacing (`file_msgq` depth 30):** Stream chunks at **`~14 ms`/chunk** on iOS (matching the physical BLE air rate) so `file_msgq` never silently evicts unread chunks while `storage_commit_thread` erases 4 KB MX25R6435F NOR flash sectors. Avoid firing `0x27`/`0x01`/`0x06 0x01` immediately before uploading so `storage_commit_thread`'s 5 s debounce loop (`file_storage.c:262-271`) does not stall commits.
 4. Finalize upload:
    `[0x20, 0x0D, 0x0E]` (ACK `data[1] == 0xC9` fires **immediately on enqueue**, *before* `storage_commit_thread` finishes flashing the last 4 KB sector and computing `LAST_FILE_CRC` — `ble_proto.c:2847-2883`, `file_storage.c:176-240`).
-5. **Post-`0x20` flash-commit settle:** Wait ~`200 ms` (configurable in Lab) before sending `0x16` so `LAST_FILE_CRC` matches cleanly and returns **`ACK 0xC9`** instead of a spurious **`ERR 0xCA`**.
+5. **Post-`0x20` flash-commit settle:** Wait ~`250 ms` (configurable in Lab) before sending `0x16` so `LAST_FILE_CRC` matches cleanly and returns **`ACK 0xC9`** instead of a spurious **`ERR 0xCA`**.
 6. Verify CRC & display:
    `[0x16, crcBE3, crcBE2, crcBE1, crcBE0]` (ACK `data[5] == 0xC9` on match, `0xCA` on mismatch)
+   - *Debug aid:* Send ASCII `"#l0"` (`BLE_DEBUG = 1`) to stream firmware `crc cal end crc32_value ...` and `enqueue_file is full` logs over `0xF4` (`"#l1"` disables).
 7. Hide / exit back to idle:
    `[0x18]`
 
@@ -63,13 +69,14 @@ Source: `src/ble/ble_proto.c` (`BLE_CMD_NAVIGATION_INFO`), `src/ui/ui_navigation
 
 Structured card combining 5 firmware-rendered text slots with optional bitmap chunks (much faster than a full 9.8 KB BMP).
 
-- **Init (sub `0x00`):** `[0x0A, 0x06, 0x00, seq, 0x00, 0x01]`
+- **Init (sub `0x00`):** `[0x0A, 0x06, 0x00, seq, 0x00, 0x01]` → echoes 6-byte ACK `[0x0A, 0x06, 0x00, seq, 0x00, 0x00]` on success (`ble_proto.c:2216`; `0x01` on error at `:2258`).
 - **Text slots (sub `0x01`):**
   `[0x0A, lenLo, lenHi, seq, 0x01, direction, xLo, xHi, yLo, yHi, eta\0, distance\0, road\0, turnDistance\0, speed\0]`
   - `x` (`UInt16` LE) is bounds-checked `<= 488` (`0x1E8`).
   - `y` (`UInt16` LE) is bounds-checked `<= 136` (`0x88`).
   - No separator byte between `yHi` and `eta`.
   - Strings are null-terminated UTF-8.
+  - Firmware renders an animated directional chevron sprite loop (`ui_navigation_map.c`) internally for `direction` values `0x01..0x23` from a single text-slot packet.
 - **Icon bitmap (sub `0x02`)** and **Map bitmap (sub `0x03`)**: chunked bitmap overlays.
 - **End (sub `0x05`):** `[0x0A, 0x06, 0x00, seq, 0x05, 0x01]`
 - Note: Master expects periodic sync within ~19 s while navigation card is open.

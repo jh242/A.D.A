@@ -78,8 +78,8 @@ final class G1DisplayController {
         frameMode: G1BMPFrameMode = .fullPanel640x200,
         originX: Int = G1CanvasRenderer.defaultSafeOriginX,
         originY: Int = G1CanvasRenderer.defaultSafeOriginY,
-        interChunkDelayMs: UInt64 = 4,
-        postFinishDelayMs: UInt64 = 200,
+        interChunkDelayMs: UInt64 = 14,
+        postFinishDelayMs: UInt64 = 250,
         autoDismissAfter: Duration? = nil
     ) async -> Bool {
         cancelActiveTasks()
@@ -181,8 +181,8 @@ final class G1DisplayController {
     @discardableResult
     func showFullPanelRuler(
         invert: Bool = false,
-        interChunkDelayMs: UInt64 = 4,
-        postFinishDelayMs: UInt64 = 200
+        interChunkDelayMs: UInt64 = 14,
+        postFinishDelayMs: UInt64 = 250
     ) async -> Bool {
         cancelActiveTasks()
         let pixels = G1CanvasRenderer.makeFullPanelRulerPixels()
@@ -260,8 +260,8 @@ final class G1DisplayController {
         frameMode: G1BMPFrameMode = .fullPanel640x200,
         originX: Int = G1CanvasRenderer.defaultSafeOriginX,
         originY: Int = G1CanvasRenderer.defaultSafeOriginY,
-        interChunkDelayMs: UInt64 = 4,
-        postFinishDelayMs: UInt64 = 200
+        interChunkDelayMs: UInt64 = 14,
+        postFinishDelayMs: UInt64 = 250
     ) async -> Bool {
         cancelActiveTasks()
         guard session.connectionState.isConnected else {
@@ -316,8 +316,8 @@ final class G1DisplayController {
         yawDegrees: Double = 28.0,
         pitchDegrees: Double = 16.0,
         strategy: G1StereoUploadStrategy = .parallel,
-        interChunkDelayMs: UInt64 = 4,
-        postFinishDelayMs: UInt64 = 200,
+        interChunkDelayMs: UInt64 = 14,
+        postFinishDelayMs: UInt64 = 250,
         invert: Bool = false
     ) async -> Bool {
         cancelActiveTasks()

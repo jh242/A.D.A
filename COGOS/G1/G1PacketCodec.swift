@@ -116,6 +116,12 @@ enum G1PacketCodec {
         Data([G1Opcode.deviceInfoGet.rawValue, platform.rawValue])
     }
 
+    /// Toggles firmware `BLE_DEBUG` streaming over opcode `0xF4` (`ble_proto.c:4907-4914`).
+    /// `"#l0"` sets `BLE_DEBUG = 1` (enable); `"#l1"` sets `BLE_DEBUG = 0` (disable).
+    static func setFirmwareDebugLogs(_ enabled: Bool) -> Data {
+        Data((enabled ? "#l0" : "#l1").utf8)
+    }
+
     /// Queries the currently active display task/screen ID (`0x39`).
     /// Per `ble_proto.c:3350`, requires a 5-byte LE length header.
     static func getRunningApp(seq: UInt8 = 0) -> Data {
@@ -460,6 +466,14 @@ enum G1PacketCodec {
             return (opcode, status)
         }
 
+        // `0x0A` NAVIGATION_INFO init echoes 6 bytes [0x0A, lenLo, lenHi, seq, sub, status]
+        // where `0x00` == OK and `0x01` == error (`ble_proto.c:2216, 2258`).
+        if opcode == G1Opcode.navigationInfo.rawValue, data.count == 6 {
+            let statusByte = data[start + 5]
+            if statusByte == 0x00 { return (opcode, .done) }
+            if statusByte == 0x01 { return (opcode, .error) }
+        }
+
         // Standard [opcode, status, ...]
         if data.count >= 2, let status = G1AckStatus(rawValue: data[start + 1]) {
             return (opcode, status)
@@ -478,6 +492,15 @@ enum G1PacketCodec {
     static func describe(_ data: Data) -> String {
         guard let first = data.first else { return "<empty>" }
         if let opcode = G1Opcode(rawValue: first) {
+            if opcode == .debugReport, data.count > 1 {
+                var payload = Data(data.dropFirst())
+                while let last = payload.last, last == 0x00 || last == 0x0D || last == 0x0A {
+                    payload.removeLast()
+                }
+                let text = String(decoding: payload, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? "DEBUG_REPORT (\(data.count)B)" : "FW_LOG: \(text)"
+            }
             if opcode == .fileUpload, data.count >= 3, data[data.startIndex + 2] == G1AckStatus.error.rawValue {
                 return "FILE_UPLOAD SEQ ERR (expected chunk #\(data[data.startIndex + 1]))"
             }

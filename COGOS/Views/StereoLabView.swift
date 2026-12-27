@@ -17,8 +17,8 @@ struct StereoLabView: View {
     @State private var yawDegrees: Double = 28
     @State private var pitchDegrees: Double = 16
     @State private var uploadStrategy: G1StereoUploadStrategy = .parallel
-    @State private var interChunkDelayMs: Int = 4
-    @State private var postFinishDelayMs: Int = 200
+    @State private var interChunkDelayMs: Int = 14
+    @State private var postFinishDelayMs: Int = 250
     @State private var invertBMP = false
     @State private var autoSendOnAdjust = false
     @State private var copiedReportFeedback = false
@@ -161,8 +161,8 @@ struct StereoLabView: View {
             }
 
             if calibration.frameMode == .fullPanel640x200 {
-                Stepper("Panel Y Offset: \(calibration.panelOriginY) px", value: $calibration.panelOriginY, in: 0...64, step: 4)
-                Stepper("Panel X Offset: \(calibration.panelOriginX) px", value: $calibration.panelOriginX, in: 0...64, step: 4)
+                Stepper("Panel Y Offset: \(calibration.panelOriginY) px", value: $calibration.panelOriginY, in: 0...64, step: 2)
+                Stepper("Panel X Offset: \(calibration.panelOriginX) px", value: $calibration.panelOriginX, in: 0...64, step: 1)
             }
 
             Stepper(
@@ -218,12 +218,12 @@ struct StereoLabView: View {
                 }
             }
 
-            Stepper("Inter-Chunk Pacing: \(interChunkDelayMs) ms", value: $interChunkDelayMs, in: 0...8)
-            Stepper("Post-0x20 Flash Settle: \(postFinishDelayMs) ms", value: $postFinishDelayMs, in: 0...400, step: 25)
+            Stepper("Inter-Chunk Pacing: \(interChunkDelayMs) ms", value: $interChunkDelayMs, in: 0...24, step: 2)
+            Stepper("Post-0x20 Flash Settle: \(postFinishDelayMs) ms", value: $postFinishDelayMs, in: 0...600, step: 50)
         } header: {
             Text("BLE Protocol & ESB Barrier Lab")
         } footer: {
-            Text("0x20 ACKs before NOR flash commits LAST_FILE_CRC; ~200 ms settle prevents spurious 0x16 ERR (0xCA). Compare Parallel (L ‖ R) vs Serial to verify file_msgq (depth 30).")
+            Text("14 ms BLE-rate pacing prevents file_msgq (depth 30) eviction during 4 KB NOR flash erases. 0x20 ACKs before flash commits LAST_FILE_CRC; ~250 ms settle lets 0x16 validate cleanly.")
         }
     }
 

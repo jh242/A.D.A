@@ -242,6 +242,22 @@ final class G1PacketCodecTests: XCTestCase {
         XCTAssertEqual(G1PacketCodec.decodeAck(from: evenAI)?.opcode, 0x54)
         XCTAssertEqual(G1PacketCodec.decodeAck(from: evenAI)?.status, .done)
     }
+
+    func testDecodeAckHandlesNavigation6ByteEchoAndFirmwareDebugLogs() {
+        let navOK = Data([0x0A, 0x06, 0x00, 0x05, 0x00, 0x00])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: navOK)?.opcode, 0x0A)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: navOK)?.status, .done)
+
+        let navErr = Data([0x0A, 0x06, 0x00, 0x05, 0x00, 0x01])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: navErr)?.opcode, 0x0A)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: navErr)?.status, .error)
+
+        XCTAssertEqual(G1PacketCodec.setFirmwareDebugLogs(true), Data("#l0".utf8))
+        XCTAssertEqual(G1PacketCodec.setFirmwareDebugLogs(false), Data("#l1".utf8))
+
+        let fwLog = Data([0xF4]) + Data("crc cal end crc32_value D165588E\n".utf8)
+        XCTAssertEqual(G1PacketCodec.describe(fwLog), "FW_LOG: crc cal end crc32_value D165588E")
+    }
 }
 
 final class G1TransportAdoptionTests: XCTestCase {

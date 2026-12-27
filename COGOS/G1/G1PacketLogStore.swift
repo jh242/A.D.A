@@ -182,6 +182,19 @@ final class G1PacketLogStore {
         }
         lines.append("")
 
+        // Firmware debug logs (0xF4) section when enabled via `#l0`
+        let fwLogs = entries.filter { $0.direction == .rx && $0.data.first == G1Opcode.debugReport.rawValue }
+        if !fwLogs.isEmpty {
+            lines.append("## Firmware Debug Logs (0xF4) (\(fwLogs.count))")
+            lines.append("```text")
+            for entry in fwLogs {
+                let ts = Self.timeFormatter.string(from: entry.timestamp)
+                lines.append("\(ts) [FW:\(entry.arm.rawValue)] \(entry.summary)")
+            }
+            lines.append("```")
+            lines.append("")
+        }
+
         // Recent frames section
         let tail = Array(entries.suffix(maxFrames))
         lines.append("## Recent BLE Frames (\(tail.count) of \(entries.count); coalesced \(suppressedBatteryDuplicates) dup battery echoes)")

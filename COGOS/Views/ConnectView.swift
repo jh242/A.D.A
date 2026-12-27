@@ -178,10 +178,19 @@ struct ConnectView: View {
                 Label("Probe All Readbacks Once (0x29/2B/2C/32/39/3B)", systemImage: "stethoscope")
             }
             .disabled(!session.connectionState.isConnected)
+
+            Toggle(
+                "FW Debug Logs (0xF4 / #l0)",
+                isOn: Binding(
+                    get: { session.firmwareDebugLogsEnabled },
+                    set: { val in Task { await session.setFirmwareDebugLogs(val) } }
+                )
+            )
+            .disabled(!session.connectionState.isConnected)
         } header: {
             Text("Posture & Gate 0 Protocol Probes")
         } footer: {
-            Text("Desk-mode test: tap Suppress (0x02), look up at your upper monitor, and verify the lenses stay dark while F5 02 ↑ still increments.")
+            Text("Desk-mode test: tap Suppress (0x02), look up at your upper monitor, and verify the lenses stay dark while F5 02 ↑ still increments. Enable FW Debug Logs (#l0) to stream LAST_FILE_CRC & file_msgq logs over 0xF4 into Logs / Lab Report.")
         }
     }
 

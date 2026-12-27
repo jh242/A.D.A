@@ -7,7 +7,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 - `0x29`–`0x3F`: **GET** (`ble_process_get_req`)
 - `0x47`–`0x56`: **POST** (`ble_process_post_req`)
 - `0xF1`, `0xF4`, `0xF5`: **Report** (glasses → phone)
-- `0x23` (`'#'`) is NOT a command opcode; it prefixes ASCII debug hooks.
+- `0x23` (`'#'`) is NOT a command opcode; it prefixes ASCII debug hooks (e.g., `"#l0"` sets `BLE_DEBUG = 1` to stream `0xF4` logs, `"#l1"` disables; `ble_proto.c:4907-4914`).
 
 ## PUT Opcodes (`0x01`–`0x27`)
 
@@ -22,7 +22,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 | `0x07` | `BLE_CMD_COUNTDOWN_TIMER` | Countdown timer (digits render garbled on v1.66). |
 | `0x08` | `BLE_CMD_HEAD_UP_ACTION_SET` | `[0x08, 0x06, 0x00, seq, 0x03, mode]` to both arms (`ble_proto.c:360-390`, `FINDINGS-settings.md`): `0x00` = stock dashboard on head-up, `0x02` = none (disables stock head-up popup while `imu_fusion.c:393` still emits `F5 02`/`03` over BLE!). Sub `0x04` reads back current startup mode. |
 | `0x09` | `BLE_CMD_TELEPROMPTER_INFO` | Teleprompter text payload. |
-| `0x0A` | `BLE_CMD_NAVIGATION_INFO` | Structured hybrid navigation card (see `DISPLAY_SURFACES.md`). |
+| `0x0A` | `BLE_CMD_NAVIGATION_INFO` | Structured hybrid navigation card (see `DISPLAY_SURFACES.md`). Sub `0x00` echoes 6-byte `[0x0A, 0x06, 0x00, seq, 0x00, 0x00]` OK (`0x01` error). |
 | `0x0B` | `BLE_CMD_HEAD_UP_ANGLE_SET` | `[0x0B, degrees, 0x01]`. |
 | `0x0D` | `BLE_CMD_TRANSLATE_SRC_TEXT` | Translate source text. |
 | `0x0E` | `BLE_CMD_MICROPHONE_SET` | `[0x0E, 0x01/0x00]` enable/disable right-arm mic. |
@@ -116,7 +116,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 ## Incoming Reports (`0xF1`, `0xF4`, `0xF5`)
 
 - `0xF1`: LC3 microphone audio chunk from right arm.
-- `0xF4`: Debug/log output.
+- `0xF4`: Debug/log output (ASCII payload after `0xF4`; enable via `"#l0"`, disable via `"#l1"`).
 - `0xF5`: Gesture, wear, battery, charging, and state events (`data[1]` = subcode, `data[2]` = optional payload):
 
 | Subcode | Event | Payload / Notes |

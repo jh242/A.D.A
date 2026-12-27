@@ -144,7 +144,7 @@ final class G1CanvasRendererTests: XCTestCase {
         }
     }
 
-    func testEncodePanelBMPEmbeds576x136AtSafe32x32Inside640x200() {
+    func testEncodePanelBMPEmbeds576x136AtSafe31x56Inside640x200() {
         var logical = [UInt8](repeating: 0, count: G1CanvasRenderer.width * G1CanvasRenderer.height)
         // Light the top-left pixel (0, 0) of the 576×136 logical canvas.
         logical[0] = 255
@@ -169,10 +169,11 @@ final class G1CanvasRendererTests: XCTestCase {
         let bmpRowTop = (200 - 1 - 0) * 80
         XCTAssertTrue(pixelBytes[bmpRowTop..<(bmpRowTop + 80)].allSatisfy { $0 == 0xFF })
 
-        // Logical (0, 0) lands at panel (32, 32): BMP row = 199 - 32 = 167, byte = 32 / 8 = 4, MSB lit (0x7F).
-        let bmpRow32 = (200 - 1 - 32) * 80
-        XCTAssertEqual(pixelBytes[bmpRow32 + 0], 0xFF) // left 32 px margin dark
-        XCTAssertEqual(pixelBytes[bmpRow32 + 4], 0x7F) // bit 7 cleared (lit)
+        // Logical (0, 0) lands at panel (31, 56): BMP row = 199 - 56 = 143, byte = 31 / 8 = 3, bit = 7 (0xFE).
+        let bmpRow56 = (200 - 1 - 56) * 80
+        XCTAssertEqual(pixelBytes[bmpRow56 + 0], 0xFF) // left margin dark
+        XCTAssertEqual(pixelBytes[bmpRow56 + 2], 0xFF) // bytes 0..2 dark
+        XCTAssertEqual(pixelBytes[bmpRow56 + 3], 0xFE) // LSB cleared (x=31 lit)
     }
 
     func testFullPanelRulerEncodesCleanlyWithinAntiBloomBudget() {

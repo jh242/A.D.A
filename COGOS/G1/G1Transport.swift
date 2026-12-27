@@ -943,9 +943,16 @@ actor G1CommandQueue {
         let opcode: UInt8
     }
 
+    private enum WaitOutcome {
+        case ack(G1AckStatus)
+        case timeout
+        case writeFailed
+        case cancelled
+    }
+
     private struct Waiter {
         let id: UUID
-        let continuation: CheckedContinuation<G1AckStatus?, Never>
+        let continuation: CheckedContinuation<WaitOutcome, Never>
     }
 
     private let transport: G1Transport
@@ -960,7 +967,7 @@ actor G1CommandQueue {
         guard let ack = G1PacketCodec.decodeAck(from: data) else { return }
         let key = WaiterKey(arm: arm, opcode: ack.opcode)
         guard let waiter = waiters.removeValue(forKey: key) else { return }
-        waiter.continuation.resume(returning: ack.status)
+        waiter.continuation.resume(returning: .ack(ack.status))
     }
 
     /// Immediately fails pending ACK waiters on disconnect so callers never hang.
@@ -969,7 +976,7 @@ actor G1CommandQueue {
             let matchingKeys = waiters.keys.filter { $0.arm == arm }
             for key in matchingKeys {
                 if let waiter = waiters.removeValue(forKey: key) {
-                    waiter.continuation.resume(returning: nil)
+                    waiter.continuation.resume(returning: .cancelled)
                 }
             }
             return
@@ -977,7 +984,7 @@ actor G1CommandQueue {
         let all = waiters.values
         waiters.removeAll()
         for waiter in all {
-            waiter.continuation.resume(returning: nil)
+            waiter.continuation.resume(returning: .cancelled)
         }
     }
 
@@ -1008,8 +1015,8 @@ actor G1CommandQueue {
     @discardableResult
     func sendBMP(
         _ sequence: G1PacketCodec.BMPUploadSequence,
-        interChunkDelayMs: UInt64 = 4,
-        postFinishDelayMs: UInt64 = 200
+        interChunkDelayMs: UInt64 = 14,
+        postFinishDelayMs: UInt64 = 250
     ) async -> Bool {
         let report = await sendStereoBMP(
             left: sequence,
@@ -1025,6 +1032,8 @@ actor G1CommandQueue {
     /// and Right (`_R_`) arms.
     ///
     /// Per `ble_proto.c:2847-2883`, `file_storage.c:229-237`, and `ui_even_ai.c:185-192`:
+    /// - `14 ms` pacing matches the physical BLE air rate so `file_msgq` (depth 30) never evicts
+    ///   unread chunks during 4 KB MX25R6435F NOR flash erases.
     /// - `0x20` ACKs immediately when enqueued, *before* `storage_commit_thread` finishes flashing
     ///   the final 4 KB sector and computing `LAST_FILE_CRC`. Waiting `postFinishDelayMs` lets `0x16`
     ///   validate the finalized CRC cleanly (`ACK 0xC9` instead of `ERR 0xCA`).
@@ -1035,8 +1044,8 @@ actor G1CommandQueue {
         left: G1PacketCodec.BMPUploadSequence,
         right: G1PacketCodec.BMPUploadSequence,
         strategy: G1StereoUploadStrategy = .parallel,
-        interChunkDelayMs: UInt64 = 4,
-        postFinishDelayMs: UInt64 = 200,
+        interChunkDelayMs: UInt64 = 14,
+        postFinishDelayMs: UInt64 = 250,
         encodeMs: Int = 0
     ) async -> G1StereoUploadReport {
         let start = Date()
@@ -1240,47 +1249,60 @@ actor G1CommandQueue {
     ) async -> G1AckStatus? {
         let key = WaiterKey(arm: arm, opcode: opcode)
         if let prev = waiters.removeValue(forKey: key) {
-            prev.continuation.resume(returning: nil)
+            prev.continuation.resume(returning: .cancelled)
         }
 
         let startedAt = Date()
         let waiterID = UUID()
-        let result: G1AckStatus? = await withCheckedContinuation { continuation in
+        let outcome: WaitOutcome = await withCheckedContinuation { continuation in
             self.waiters[key] = Waiter(id: waiterID, continuation: continuation)
 
             Task { [weak self] in
                 guard let self else { return }
                 let wrote = await self.transport.writeWithBackpressure(data, to: arm)
                 if !wrote {
-                    await self.expireWaiter(key: key, waiterID: waiterID)
+                    await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .writeFailed)
                     return
                 }
                 try? await Task.sleep(for: timeout)
-                await self.expireWaiter(key: key, waiterID: waiterID)
+                await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .timeout)
             }
         }
 
         let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         let opName = G1Opcode(rawValue: opcode)?.label ?? String(format: "0x%02X", opcode)
-        if result == nil {
+        switch outcome {
+        case .ack(let status):
+            if status == .error {
+                transport.reportError(
+                    category: .firmware,
+                    arm: arm,
+                    message: "\(opName) returned firmware ERR (0xCA) in \(elapsedMs) ms"
+                )
+            }
+            return status
+        case .timeout:
             transport.reportError(
                 category: .timeout,
                 arm: arm,
                 message: "\(opName) ACK timeout after \(elapsedMs) ms"
             )
-        } else if result == .error {
+            return nil
+        case .writeFailed:
             transport.reportError(
-                category: .firmware,
+                category: .ble,
                 arm: arm,
-                message: "\(opName) returned firmware ERR (0xCA) in \(elapsedMs) ms"
+                message: "\(opName) write failed (arm not connected/ready)"
             )
+            return nil
+        case .cancelled:
+            return nil
         }
-        return result
     }
 
-    private func expireWaiter(key: WaiterKey, waiterID: UUID) {
+    private func resolveWaiter(key: WaiterKey, waiterID: UUID, outcome: WaitOutcome) {
         guard let current = waiters[key], current.id == waiterID else { return }
         waiters.removeValue(forKey: key)
-        current.continuation.resume(returning: nil)
+        current.continuation.resume(returning: outcome)
     }
 }
