@@ -6,6 +6,9 @@ struct DisplayHarnessView: View {
 
     @State private var invertBMP = false
     @State private var customStatusDetail = "Zero-polling v1.66 stack ready."
+    @State private var navX: Int = 200
+    @State private var navY: Int = 18
+    @State private var navDirection: Int = 3
 
     private static let timeFormatter: DateFormatter = {
         let fmt = DateFormatter()
@@ -36,10 +39,11 @@ struct DisplayHarnessView: View {
         Form {
             previewSection
             bmpSection
+            hybridNavSection
             nativeSurfacesSection
             statusSection
         }
-        .navigationTitle("Display Harness")
+        .navigationTitle("2D Surfaces Lab")
     }
 
     private var previewSection: some View {
@@ -68,9 +72,17 @@ struct DisplayHarnessView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
         } header: {
-            Text("576×136 Preview")
+            HStack {
+                Text("576×136 Preview")
+                Spacer()
+                if let pct = display.lastPreviewLitPercent {
+                    Text(String(format: "%.1f%% lit", pct))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(pct <= 20.0 ? .green : .orange)
+                }
+            }
         } footer: {
-            Text("Exact 1-bpp monochrome raster sent over 0x15. Preview tinted green to simulate JBD013VGA waveguide.")
+            Text("Exact 1-bpp monochrome raster sent over 0x15. Target <15–20% lit pixels to eliminate waveguide bloom and minimize JBD013VGA current.")
         }
     }
 
@@ -83,9 +95,23 @@ struct DisplayHarnessView: View {
                 let card = makeHUDCard()
                 Task { await display.showCustomView(card, invert: invertBMP) }
             } label: {
-                Label("Send Custom HUD Card", systemImage: "rectangle.and.text.magnifyingglass")
+                Label("Send Custom HUD Card (Parallel L‖R)", systemImage: "rectangle.and.text.magnifyingglass")
             }
             .disabled(display.isBusy)
+
+            Button {
+                let card = makeHUDCard()
+                Task {
+                    await display.showPreToastThenCustomView(
+                        toast: "A.D.A · Loading rich HUD card…",
+                        view: card,
+                        invert: invertBMP
+                    )
+                }
+            } label: {
+                Label("Gate 0 Test: 0x4E Pre-Toast → 0x15 Upload", systemImage: "bolt.horizontal.circle")
+            }
+            .disabled(display.isBusy || !session.connectionState.isConnected)
 
             Button {
                 Task { await display.showCustomView(PixelAlignmentCard(), invert: invertBMP) }
@@ -96,15 +122,29 @@ struct DisplayHarnessView: View {
         }
     }
 
-    private var nativeSurfacesSection: some View {
-        Section("Other Stock v1.66 Surfaces") {
+    private var hybridNavSection: some View {
+        Section("Hybrid Navigation Card (0x0A)") {
+            Stepper("X Offset: \(navX) (0..488)", value: $navX, in: 0...488, step: 20)
+            Stepper("Y Offset: \(navY) (0..136)", value: $navY, in: 0...136, step: 6)
+            Stepper("Direction Icon: \(navDirection)", value: $navDirection, in: 1...16)
+
             Button {
-                Task { await display.showHybridCard() }
+                Task {
+                    await display.showHybridCard(
+                        direction: UInt8(navDirection),
+                        x: UInt16(navX),
+                        y: UInt16(navY)
+                    )
+                }
             } label: {
-                Label("Hybrid Card Sample (0x0A)", systemImage: "arrow.triangle.turn.up.right.diamond")
+                Label("Send Hybrid Card (0x0A)", systemImage: "arrow.triangle.turn.up.right.diamond")
             }
             .disabled(display.isBusy || !session.connectionState.isConnected)
+        }
+    }
 
+    private var nativeSurfacesSection: some View {
+        Section("Fast Text Surfaces (0x4E & 0x52)") {
             Button {
                 Task {
                     await display.showPagedText([

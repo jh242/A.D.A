@@ -60,4 +60,87 @@ final class G1CanvasRendererTests: XCTestCase {
         let topRowStart = (G1CanvasRenderer.height - 1) * G1CanvasRenderer.rowBytes
         XCTAssertEqual(pixelBytes[topRowStart], 0x00)
     }
+
+    func testStereoLayerCompositionAppliesSymmetricHorizontalDisparityAndOcclusion() {
+        let w = G1CanvasRenderer.width
+        var bg = G1PixelCanvas()
+        // Horizontal background line across y = 60
+        bg.drawLine(x0: 100, y0: 60, x1: 400, y1: 60)
+
+        var fg = G1PixelCanvas()
+        // Opaque dark occluding card at x = 280..<296, y = 55..<65, with single lit center pixel at (288, 60)
+        fg.fillRect(x: 280, y: 55, w: 16, h: 10, lit: false, occlude: true)
+        fg.setPixel(288, 60, lit: true, occlude: true)
+
+        var cal = G1StereoCalibration()
+        cal.safeWindowMarginPx = 0
+        cal.flipDepthSign = false
+
+        let pair = G1StereoRenderer.composeLayers(
+            [
+                bg.toDepthLayer(disparityPx: 0, includeOcclusion: false),
+                fg.toDepthLayer(disparityPx: 6, includeOcclusion: true)
+            ],
+            calibration: cal
+        )
+
+        // Near (+6 px) shifts Left +6 (288 -> 294) and Right -6 (288 -> 282).
+        XCTAssertEqual(pair.leftPixels[60 * w + 294], 255)
+        XCTAssertEqual(pair.rightPixels[60 * w + 282], 255)
+
+        // Occlusion apron clears background line around the shifted foreground card per eye!
+        XCTAssertEqual(pair.leftPixels[60 * w + 290], 0)
+        XCTAssertEqual(pair.rightPixels[60 * w + 290], 255) // unoccluded in right eye!
+        XCTAssertEqual(pair.rightPixels[60 * w + 278], 0)
+        XCTAssertEqual(pair.leftPixels[60 * w + 278], 255) // unoccluded in left eye!
+    }
+
+    func testOffAxisCameraRigPreservesZeroVerticalDisparityAndExactConvergence() {
+        let rig = G1StereoCameraRig(
+            focalLengthPx: 360.0,
+            eyeHalfSeparation: 0.032,
+            convergenceZ: 2.4,
+            nearZ: 0.35
+        )
+
+        // Point on convergence plane has zero horizontal & zero vertical disparity.
+        let onScreen = G1StereoCameraRig.Vec3(x: 0.3, y: 0.12, z: 2.4)
+        let l0 = rig.project(onScreen, arm: .left)!
+        let r0 = rig.project(onScreen, arm: .right)!
+        XCTAssertEqual(l0.x, r0.x)
+        XCTAssertEqual(l0.y, r0.y)
+
+        // Closer point (z < convergenceZ) has crossed disparity (xLeft > xRight) and exact yLeft == yRight.
+        let nearPt = G1StereoCameraRig.Vec3(x: -0.2, y: 0.15, z: 1.4)
+        let lNear = rig.project(nearPt, arm: .left)!
+        let rNear = rig.project(nearPt, arm: .right)!
+        XCTAssertGreaterThan(lNear.x, rNear.x)
+        XCTAssertEqual(lNear.y, rNear.y)
+
+        // Farther point (z > convergenceZ) has uncrossed disparity (xLeft < xRight) and exact yLeft == yRight.
+        let farPt = G1StereoCameraRig.Vec3(x: 0.25, y: -0.1, z: 5.0)
+        let lFar = rig.project(farPt, arm: .left)!
+        let rFar = rig.project(farPt, arm: .right)!
+        XCTAssertLessThan(lFar.x, rFar.x)
+        XCTAssertEqual(lFar.y, rFar.y)
+    }
+
+    func testAllBuiltInStereoScenesProduceDistinctPerEyeCRCsWithinAntiBloomBudget() {
+        let cal = G1StereoCalibration()
+        for scene in G1StereoScene.allCases {
+            let pair = G1StereoRenderer.renderScene(scene, calibration: cal)
+            XCTAssertNotEqual(pair.leftPixels, pair.rightPixels, "Scene \(scene) must produce distinct per-eye rasters")
+            XCTAssertGreaterThan(pair.leftLitPercent, 0.5)
+            XCTAssertGreaterThan(pair.rightLitPercent, 0.5)
+            XCTAssertLessThan(pair.leftLitPercent, 20.0, "Scene \(scene) left eye exceeded 20% anti-bloom budget")
+            XCTAssertLessThan(pair.rightLitPercent, 20.0, "Scene \(scene) right eye exceeded 20% anti-bloom budget")
+
+            let leftBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.leftPixels)
+            let rightBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.rightPixels)
+            let leftSeq = G1PacketCodec.bmpUploadSequence(bmpData: leftBMP, maxWriteLength: 182)
+            let rightSeq = G1PacketCodec.bmpUploadSequence(bmpData: rightBMP, maxWriteLength: 182)
+            XCTAssertNotEqual(leftSeq.crc32, rightSeq.crc32)
+            XCTAssertNotNil(G1StereoRenderer.makeAnaglyphCGImage(from: pair))
+        }
+    }
 }

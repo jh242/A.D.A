@@ -9,7 +9,7 @@ The Xcode project, target, and scheme stay `COGOS` (`com.jackhu.cogos`; Watch co
 ## 1. Core Design Principles (Solving the 4 Pain Points)
 
 1. **Zero Hand-to-Temple Required:** Every workflow can be triggered, scrolled, approved, or dismissed from wrist (**Apple Watch**), fingertip (**Pebble Index-01**), head reflex (**AirPods Pro** nod/shake), or pocket-free `AppIntent`, while gracefully degrading when carrying **only G1 + iPhone**.
-2. **Custom Visuals Beyond Stock Templates:** A two-speed `DisplayCompositor` pairs `<80 ms` native text surfaces (`0x4E`, `0x52`, `0x0A`) with anti-glare **576×136 1-bpp SwiftUI BMP cards** (`0x15/0x20/0x16`).
+2. **Custom 2D & Stereoscopic 3D Visuals Beyond Stock Templates:** A two-speed `DisplayCompositor` pairs `<80 ms` native text surfaces (`0x4E`, `0x52`, `0x0A`) with anti-glare **576×136 1-bpp BMP cards** (`0x15/0x20/0x16`)—including **hardware ESB frame-locked per-eye stereoscopic 3D** (`leftBMP != rightBMP` streamed concurrently over `_L_` and `_R_`) for subtle multi-plane `z`-depth HUD hierarchy and off-axis 3D spatial navigation/compass widgets.
 3. **Near-Zero Idle Battery Drain (Phone + Glasses):**
    - `[0x2C, 0x02]` on connect (`phone_is_ios = 1`) disables G1's 30 s idle disconnect without keepalive timers.
    - Zero 5 s dashboard polling, zero continuous GPS, zero G1 right-arm LC3 mic drain by default, and **zero VPN/Tailscale requirement on iPhone** over cellular.
@@ -116,15 +116,21 @@ Rebuilds the favorite local cards without continuous GPS or 5 s timers:
 3. **Weather & Status (`WeatherKit`):** Refreshed lazily on neighborhood shift or >30 min stale on glance.
 4. **Quick Reminders & Local Timers:** Instant local creation/display via free on-device iOS 26 `Speech` + `FoundationModels` intent router (`<150 ms`, offline).
 
-### 4.3 Two-Speed Display Compositor & Anti-Glare Card Grammar
+### 4.3 Two-Speed Display Compositor, Stereoscopic `z`-Depth & Anti-Glare Card Grammar
 
 - **Priority Lanes:** `Critical (confirm / timer) > ActiveTurn > ContextualCard > Idle`.
-- **Optical & Battery Rule:** All 576×136 SwiftUI BMP cards target **<15–20% lit pixels** (sharp green legibility, minimal waveguide bloom, low JBD013VGA micro-LED current).
-- **4 Reusable SwiftUI BMP Templates:**
+- **Optical & Battery Rule:** All 576×136 1-bpp BMP cards target **<15–20% lit pixels** (sharp green legibility, minimal waveguide bloom, low JBD013VGA micro-LED current).
+- **Per-Eye Stereoscopic `z`-Depth Hierarchy (`G1StereoRenderer`, Zero Extra Latency):**
+  - Stock v1.66 validates `0x16` (`LAST_FILE_CRC`) independently per arm (`ble_proto.c:2867`) and frame-locks both JBD013VGA panels via ESB (`dash_buf->type` `0x0c` + `0x0d` → `0x0e` in `ui_even_ai.c:185`). Streaming `leftBMP` and `rightBMP` in parallel (`async let`) across both BLE links adds **0 ms** over a mono frame.
+  - **3 Semantic Depth Planes (`ui_raster_height.c` waveguide sign convention: `+d` = Left `+d`, Right `-d`):**
+    - `Far (-2…-4 px)`: recessed ambient chrome, corner brackets, and divider rules so the eyes look effortlessly *through* secondary structure.
+    - `Mid (0 px)`: primary readable text anchored at the user's calibrated focal plane (**MTA Subway Board**, meeting details, Grok replies).
+    - `Near (+4…+8 px, opaque silhouette occlusion)`: floating foreground callout badges, urgent departure alerts, `ConfirmCard` action pills, and **off-axis parallel-frustum 3D spatial widgets** (`Δy = 0` perspective turn-chevron carpet & compass waypoints).
+- **4 Reusable BMP Templates (Mono or Stereo `z`-Layered):**
   1. `BannerCard` — icon + headline + 1-line subhead (Meeting T-5m, Quick Reminder saved, Agent toast).
-  2. `SplitHUDCard` — left hero metric/clock/station + vertical divider + right 2–3 structured rows (**MTA Subway Board**, Custom HUD, Weather).
-  3. `ConfirmCard` — bold prompt + detail + `[NOD / 2x-TAP: APPROVE] · [SHAKE: REJECT]` footer (`glasses_confirm`).
-  4. `DetailCard` — title + 3-row body/checklist/mini-bar + `1/N` indicator for Watch Digital Crown scrolling.
+  2. `SplitHUDCard` — left hero metric/clock/station + recessed divider + right 2–3 structured rows + optional popped foreground alert pill (**MTA Subway Board**, Custom HUD, Weather).
+  3. `ConfirmCard` — bold prompt + detail + popped `[NOD / 2x-TAP: APPROVE] · [SHAKE: REJECT]` foreground pill (`glasses_confirm`).
+  4. `DetailCard` / `SpatialNavCard` — title + 3-row body/checklist or off-axis 3D perspective turn chevron + `1/N` indicator for Watch Digital Crown scrolling.
 
 ### 4.4 Hardened Hostinger VPS Gateway (`ada-gateway`) & \$0-API Grok Bot Loop
 
@@ -147,16 +153,15 @@ Single server boundary for iOS (`https://ada.<vps-domain>`), zero extra per-toke
 
 ## 5. Phased Implementation Roadmap
 
-### Phase 0 — Hardware Benchmark on `v2.1.0` *(Already Built on `main`)*
-- Upload `v2.1.0 (1)` to TestFlight and verify on physical iPhone + G1:
-  1. `iOS Mode (0x2C 0x02) = Confirmed` holds idle BLE link across hours with zero polling; measure L / R / iPhone %/hr drain.
-  2. Measure `182 B` MTU transfer latency and verify BMP pixel polarity (`PixelAlignmentCard` + `Invert BMP Polarity` toggle).
-  3. Test stock head-up (`0x08 ... 0x00`) vs custom head-up (`0x08 ... 0x02` + `F5 02` handler) feel, and check whether `0x15` chunk uploads preserve an on-screen `0x4E` preview until `0x16` fires.
+### Phase 0 — Full Protocol & Stereoscopic 3D Hardware Lab on `v2.1.0` *(Shipped on `main`)*
+- 4-tab on-device verification suite (`Protocol`, `Stereo 3D`, `Surfaces`, `Logs`):
+  1. Seamless `2.0.0 → 2.1.0` BLE adoption + `iOS Mode (0x2C 0x02) = Confirmed` (`M/S` firmware decode) + zero-polling idle link stability.
+  2. **Posture & Gate 0 Protocol Probes:** `0x08` Head-Up Suppress (`0x02`) vs Dashboard (`0x00`) with live `F5 02/03` tilt counters, `0x03` Silent Mode (`0x0C` / `0x0A 0x01`), `0x3B` / `0x26 0x02` hardware raster/depth gears, `0x39` running screen readback, and the `0x4E` pre-toast → `0x15` upload transition test.
+  3. **Stereoscopic Per-Eye 3D Lab:** Parallel `L ‖ R` vs Serial `L → R / R → L` upload strategies, Eye-ID + Nonius vernier + 6-step disparity ladder (`-8..+12 px`), 3-plane `z`-layered Spatial HUD with foreground occlusion, off-axis 3D perspective nav carpet, and interactive 3D volumetric wireframe cube to lock in comfortable `Δx` / `Δy` bounds before Phase 1.
 
-### Phase 1 — Display Compositor, Card Grammar & Posture Engine (iOS)
-- Add `0x08` head-up mode & `0x03` silent-exit (`03 0A 01`) codecs to `G1PacketCodec`.
-- Build `DisplayCompositor` (priority lanes, `wearState == .worn` gate, SHA-256 BMP dedupe, TTL auto-clear) + anti-glare SwiftUI templates (`BannerCard`, `SplitHUDCard`, `ConfirmCard`, `DetailCard`).
-- Build `PostureEngine` (`CMMotionActivityManager` + `CLMonitor` Desk/Home zones + `SetADAPostureIntent` for Work/DND Focus Shortcuts).
+### Phase 1 — Display Compositor, Spatial `z`-Layered Cards & Posture Engine (iOS)
+- Promote calibrated `G1StereoCalibration` defaults (`nearDisparityPx`, `farDisparityPx`, `rightVerticalTrimPx`) into `DisplayCompositor` (priority lanes, `wearState == .worn` gate, SHA-256 BMP dedupe, TTL auto-clear) + anti-glare mono/stereo templates (`BannerCard`, `SplitHUDCard`, `ConfirmCard`, `DetailCard`, `SpatialNavCard`).
+- Build `PostureEngine` (`CMMotionActivityManager` + `CLMonitor` Desk/Home zones + `SetADAPostureIntent` for Work/DND Focus Shortcuts driving `0x08` and `0x03`).
 
 ### Phase 2 — On-Device Quick Context Deck (iOS)
 - Port & upgrade `WTFTClient`, `TransitSource`, and `CommuteSource` (`CommuteParser`/`CommuteFormatter` + `LocationPickerView`) onto **`CLMonitor` 200 m station geofences** + one-shot demand refresh (zero continuous GPS).

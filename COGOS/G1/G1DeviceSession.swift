@@ -51,6 +51,7 @@ final class G1DeviceSession {
     private(set) var autoBrightness: Bool = true
     private(set) var headUpAngle: Int = 25
     private(set) var wearDetectionEnabled: Bool = true
+    private(set) var readbacks = G1ProtocolReadbacks()
     private(set) var lastEvent: G1Event?
     private(set) var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     private(set) var thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
@@ -153,6 +154,61 @@ final class G1DeviceSession {
         _ = await commandQueue.send(G1PacketCodec.queryStatus(seq: nextSeq()), to: .right, waitForAck: false)
     }
 
+    func pushHeadUpMode(_ mode: G1HeadUpMode) async {
+        let pkt = G1PacketCodec.setHeadUpMode(mode, seq: nextSeq())
+        _ = await commandQueue.send(pkt, to: .both, waitForAck: true)
+    }
+
+    func queryHeadUpModeOnce() async {
+        let pkt = G1PacketCodec.getHeadUpMode(seq: nextSeq())
+        _ = await commandQueue.send(pkt, to: .right, waitForAck: true)
+    }
+
+    func pushSilentMode(_ enabled: Bool, suppressPopup: Bool = true) async {
+        let pkt = G1PacketCodec.setSilentMode(enabled, suppressPopup: suppressPopup)
+        _ = await commandQueue.send(pkt, to: .both, waitForAck: true)
+        await querySilentModeOnce()
+    }
+
+    func querySilentModeOnce() async {
+        _ = await commandQueue.send(G1PacketCodec.getSilentMode(), to: .right, waitForAck: true)
+    }
+
+    func queryRasterConfigOnce() async {
+        _ = await commandQueue.send(G1PacketCodec.getRasterConfig(), to: .right, waitForAck: true)
+    }
+
+    func pushRasterHeightAndDepth(previewOpen: Bool, heightGear: Int, distanceGear: Int) async {
+        let pkt = G1PacketCodec.setRasterHeightAndDepth(
+            previewOpen: previewOpen,
+            heightGear: heightGear,
+            distanceGear: distanceGear,
+            seq: nextSeq()
+        )
+        _ = await commandQueue.send(pkt, to: .both, waitForAck: true)
+        await queryRasterConfigOnce()
+    }
+
+    func queryRunningAppOnce() async {
+        let pkt = G1PacketCodec.getRunningApp(seq: nextSeq())
+        _ = await commandQueue.send(pkt, to: .right, waitForAck: true)
+    }
+
+    func queryAllReadbacksOnce() async {
+        _ = await commandQueue.send(G1PacketCodec.getDeviceInfo(platform: .ios), to: .right, waitForAck: true)
+        _ = await commandQueue.send(G1PacketCodec.getBrightness(), to: .right, waitForAck: true)
+        await querySilentModeOnce()
+        await queryHeadUpModeOnce()
+        _ = await commandQueue.send(G1PacketCodec.getHeadUpAngle(), to: .right, waitForAck: true)
+        await queryRasterConfigOnce()
+        await queryRunningAppOnce()
+    }
+
+    func resetHeadTiltCounters() {
+        readbacks.headUpEventCount = 0
+        readbacks.headDownEventCount = 0
+    }
+
     func exitDisplay() async {
         _ = await commandQueue.send(G1PacketCodec.exitDisplay(), to: .both, waitForAck: false)
     }
@@ -218,6 +274,9 @@ final class G1DeviceSession {
             if let event = G1Event.parse(arm: arm, data: data) {
                 self.handleEvent(event)
             } else {
+                if let payload = G1PacketCodec.decodeResponse(from: data) {
+                    self.applyResponsePayload(payload)
+                }
                 Task { await self.commandQueue.deliver(arm: arm, data: data) }
             }
         }
@@ -291,6 +350,35 @@ final class G1DeviceSession {
         await syncClockOnce()
         await pushWearDetection(wearDetectionEnabled)
         await pushBrightness(level: brightnessLevel, auto: autoBrightness)
+        await queryHeadUpModeOnce()
+        await queryRasterConfigOnce()
+    }
+
+    private func applyResponsePayload(_ payload: G1ResponsePayload) {
+        var next = readbacks
+        switch payload {
+        case .deviceInfo(let masterFW, let slaveFW, _, _):
+            next.masterFirmware = masterFW
+            next.slaveFirmware = slaveFW
+        case .brightness(let level, let auto):
+            next.reportedBrightness = level
+            next.reportedAutoBrightness = auto
+        case .silentMode(let enabled, _):
+            next.silentModeEnabled = enabled
+        case .headUpMode(let mode):
+            next.headUpMode = mode
+        case .headUpAngle(let degrees, _):
+            next.reportedHeadUpAngle = degrees
+            headUpAngle = degrees
+        case .runningApp(let screenID):
+            next.runningAppID = screenID
+        case .rasterConfig(let h, let d):
+            next.rasterHeightGear = h
+            next.canvasDistanceGear = d
+        }
+        if next != readbacks {
+            readbacks = next
+        }
     }
 
     private func handleEvent(_ event: G1Event) {
@@ -320,6 +408,10 @@ final class G1DeviceSession {
             if wearState != .inCaseLidClosed { wearState = .inCaseLidClosed }
         case .brightnessEcho(_, let level):
             if brightnessLevel != level { brightnessLevel = level }
+        case .headUp:
+            readbacks.headUpEventCount += 1
+        case .headDown:
+            readbacks.headDownEventCount += 1
         default:
             break
         }

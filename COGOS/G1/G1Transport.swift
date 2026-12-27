@@ -942,29 +942,138 @@ actor G1CommandQueue {
         return allSucceeded
     }
 
-    /// Streams a `0x15` BMP upload sequence to both L and R using CoreBluetooth
-    /// `canSendWriteWithoutResponse` backpressure plus optional pacing for the
-    /// firmware's 30-slot `file_msgq` (`FILE_MSGQ_DEPTH = 30`).
+    /// Streams identical `0x15` BMP upload packets concurrently to both L and R arms.
     @discardableResult
     func sendBMP(
         _ sequence: G1PacketCodec.BMPUploadSequence,
-        interChunkDelayMs: UInt64 = 3
+        interChunkDelayMs: UInt64 = 2
     ) async -> Bool {
-        for arm in G1Target.both.arms {
-            for (idx, chunk) in sequence.chunks.enumerated() {
-                let shouldLog = idx == 0 || idx == sequence.chunks.count - 1 || idx % 10 == 0
-                let ok = await transport.writeWithBackpressure(chunk, to: arm, log: shouldLog)
-                guard ok else { return false }
-                if interChunkDelayMs > 0 {
-                    try? await Task.sleep(nanoseconds: interChunkDelayMs * 1_000_000)
+        let report = await sendStereoBMP(
+            left: sequence,
+            right: sequence,
+            strategy: .parallel,
+            interChunkDelayMs: interChunkDelayMs
+        )
+        return report.succeeded
+    }
+
+    /// Streams independent per-eye `0x15` → `0x20` → `0x16` BMP sequences to Left (`_L_`)
+    /// and Right (`_R_`) arms.
+    ///
+    /// Per `file_storage.c:229-237` and `ui_even_ai.c:185-192`:
+    /// - Each arm validates `0x16` against its own local `LAST_FILE_CRC` (`left.crc32` vs `right.crc32`).
+    /// - Left sets `dash_buf->type = 0x0c` and Right sets `0x0d`; ESB frame-sync advances both
+    ///   to `0x0e` (`14`) so both micro-LED panels refresh on the same ESB tick.
+    func sendStereoBMP(
+        left: G1PacketCodec.BMPUploadSequence,
+        right: G1PacketCodec.BMPUploadSequence,
+        strategy: G1StereoUploadStrategy = .parallel,
+        interChunkDelayMs: UInt64 = 2
+    ) async -> G1StereoUploadReport {
+        let start = Date()
+        let leftOK: Bool?
+        let rightOK: Bool?
+
+        switch strategy {
+        case .parallel:
+            async let lChunks = streamChunks(left.chunks, to: .left, interChunkDelayMs: interChunkDelayMs)
+            async let rChunks = streamChunks(right.chunks, to: .right, interChunkDelayMs: interChunkDelayMs)
+            let (lc, rc) = await (lChunks, rChunks)
+            if lc && rc {
+                async let lFin = sendArmStep(left.finish, arm: .left, timeout: .seconds(2))
+                async let rFin = sendArmStep(right.finish, arm: .right, timeout: .seconds(2))
+                let (lf, rf) = await (lFin, rFin)
+                if lf && rf {
+                    async let lShow = sendArmStep(left.show, arm: .left, timeout: .seconds(2))
+                    async let rShow = sendArmStep(right.show, arm: .right, timeout: .seconds(2))
+                    let (ls, rs) = await (lShow, rShow)
+                    leftOK = ls
+                    rightOK = rs
+                } else {
+                    leftOK = lf
+                    rightOK = rf
                 }
+            } else {
+                leftOK = lc
+                rightOK = rc
             }
+
+        case .serialLeftThenRight:
+            let lc = await streamChunks(left.chunks, to: .left, interChunkDelayMs: interChunkDelayMs)
+            let rc = await streamChunks(right.chunks, to: .right, interChunkDelayMs: interChunkDelayMs)
+            let lf = lc ? await sendArmStep(left.finish, arm: .left, timeout: .seconds(2)) : false
+            let rf = rc ? await sendArmStep(right.finish, arm: .right, timeout: .seconds(2)) : false
+            let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(2)) : false
+            let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(2)) : false
+            leftOK = ls
+            rightOK = rs
+
+        case .serialRightThenLeft:
+            let rc = await streamChunks(right.chunks, to: .right, interChunkDelayMs: interChunkDelayMs)
+            let lc = await streamChunks(left.chunks, to: .left, interChunkDelayMs: interChunkDelayMs)
+            let rf = rc ? await sendArmStep(right.finish, arm: .right, timeout: .seconds(2)) : false
+            let lf = lc ? await sendArmStep(left.finish, arm: .left, timeout: .seconds(2)) : false
+            let rs = rf ? await sendArmStep(right.show, arm: .right, timeout: .seconds(2)) : false
+            let ls = lf ? await sendArmStep(left.show, arm: .left, timeout: .seconds(2)) : false
+            leftOK = ls
+            rightOK = rs
+
+        case .rawLeftOnly:
+            leftOK = await uploadFullSequenceToSingleArm(left, arm: .left, interChunkDelayMs: interChunkDelayMs)
+            rightOK = nil
+
+        case .rawRightOnly:
+            leftOK = nil
+            rightOK = await uploadFullSequenceToSingleArm(right, arm: .right, interChunkDelayMs: interChunkDelayMs)
         }
 
-        let finished = await send(sequence.finish, to: .both, waitForAck: true, timeout: .seconds(2))
-        guard finished else { return false }
+        let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+        return G1StereoUploadReport(
+            strategy: strategy,
+            durationMs: elapsed,
+            leftSucceeded: leftOK,
+            rightSucceeded: rightOK,
+            leftCRC32: left.crc32,
+            rightCRC32: right.crc32,
+            leftChunks: left.chunks.count,
+            rightChunks: right.chunks.count
+        )
+    }
 
-        return await send(sequence.show, to: .both, waitForAck: true, timeout: .seconds(2))
+    private func uploadFullSequenceToSingleArm(
+        _ sequence: G1PacketCodec.BMPUploadSequence,
+        arm: G1Arm,
+        interChunkDelayMs: UInt64
+    ) async -> Bool {
+        guard await streamChunks(sequence.chunks, to: arm, interChunkDelayMs: interChunkDelayMs) else {
+            return false
+        }
+        guard await sendArmStep(sequence.finish, arm: arm, timeout: .seconds(2)) else {
+            return false
+        }
+        return await sendArmStep(sequence.show, arm: arm, timeout: .seconds(2))
+    }
+
+    private func streamChunks(
+        _ chunks: [Data],
+        to arm: G1Arm,
+        interChunkDelayMs: UInt64
+    ) async -> Bool {
+        for (idx, chunk) in chunks.enumerated() {
+            let shouldLog = idx == 0 || idx == chunks.count - 1 || idx % 15 == 0
+            let ok = await transport.writeWithBackpressure(chunk, to: arm, log: shouldLog)
+            guard ok else { return false }
+            if interChunkDelayMs > 0 {
+                try? await Task.sleep(nanoseconds: interChunkDelayMs * 1_000_000)
+            }
+        }
+        return true
+    }
+
+    private func sendArmStep(_ data: Data, arm: G1Arm, timeout: Duration) async -> Bool {
+        guard let opcode = data.first else { return false }
+        let status = await sendAndAwaitAck(data, arm: arm, opcode: opcode, timeout: timeout)
+        return status != nil && status != .error
     }
 
     private func sendAndAwaitAck(

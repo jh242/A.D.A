@@ -13,6 +13,57 @@ final class G1PacketCodecTests: XCTestCase {
         XCTAssertEqual(Array(G1PacketCodec.getRunningApp(seq: 0x12)), [0x39, 0x05, 0x00, 0x12, 0x00])
     }
 
+    func testPostureAndRasterLabOpcodesMatchV166DecompFraming() {
+        // 0x08 head-up startup mode set (sub 0x03) & get (sub 0x04)
+        XCTAssertEqual(
+            Array(G1PacketCodec.setHeadUpMode(.none, seq: 0x0A)),
+            [0x08, 0x06, 0x00, 0x0A, 0x03, 0x02]
+        )
+        XCTAssertEqual(
+            Array(G1PacketCodec.getHeadUpMode(seq: 0x0B)),
+            [0x08, 0x06, 0x00, 0x0B, 0x04, 0x00]
+        )
+
+        // 0x03 silent mode enter (0x0C, 0x00) and quiet exit (0x0A, 0x01)
+        XCTAssertEqual(Array(G1PacketCodec.setSilentMode(true)), [0x03, 0x0C, 0x00])
+        XCTAssertEqual(Array(G1PacketCodec.setSilentMode(false, suppressPopup: true)), [0x03, 0x0A, 0x01])
+        XCTAssertEqual(Array(G1PacketCodec.setSilentMode(false, suppressPopup: false)), [0x03, 0x0A, 0x00])
+
+        // 0x26 sub 0x02 raster height (clamped 0..8) & uniform depth gear (clamped 1..9)
+        XCTAssertEqual(
+            Array(G1PacketCodec.setRasterHeightAndDepth(previewOpen: true, heightGear: 12, distanceGear: 0, seq: 0x04)),
+            [0x26, 0x08, 0x00, 0x04, 0x02, 0x01, 0x08, 0x01]
+        )
+    }
+
+    func testDecodeResponseParsesFirmwareReadbacksAndAcks() {
+        let devInfo = Data([0x2C, 0x66, 84, 81, 0x25, 0x01, 0x1E, 1, 6, 6, 1, 6, 6, 1, 2])
+        XCTAssertEqual(
+            G1PacketCodec.decodeResponse(from: devInfo),
+            .deviceInfo(masterFW: "v1.6.6", slaveFW: "v1.6.6", leftBattery: 84, rightBattery: 81)
+        )
+
+        let headUpReply = Data([0x08, 0x06, 0x00, 0x03, 0x04, 0x02])
+        XCTAssertEqual(G1PacketCodec.decodeResponse(from: headUpReply), .headUpMode(.none))
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: headUpReply)?.status, .done)
+
+        let silentReply = Data([0x2B, 0x69, 0x0C, 0x06])
+        XCTAssertEqual(G1PacketCodec.decodeResponse(from: silentReply), .silentMode(enabled: true, wearByte: 0x06))
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: silentReply)?.status, .done)
+
+        let rasterReply = Data([0x3B, 0xC9, 0x04, 0x03])
+        XCTAssertEqual(G1PacketCodec.decodeResponse(from: rasterReply), .rasterConfig(heightGear: 4, distanceGear: 3))
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: rasterReply)?.status, .done)
+
+        let runningReply = Data([0x39, 0x05, 0x00, 0x01, 0x00, 0x10])
+        XCTAssertEqual(G1PacketCodec.decodeResponse(from: runningReply), .runningApp(screenID: 0x10))
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: runningReply)?.status, .done)
+
+        let hwSetAck = Data([0x26, 0x06, 0x00, 0x04, 0x02, 0xC9])
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: hwSetAck)?.opcode, 0x26)
+        XCTAssertEqual(G1PacketCodec.decodeAck(from: hwSetAck)?.status, .done)
+    }
+
     func testSetBrightnessAutoForcesZeroFloor() {
         let pkt = G1PacketCodec.setBrightness(level: 35, auto: true)
         XCTAssertEqual(Array(pkt), [0x01, 0x00, 0x01])

@@ -7,14 +7,21 @@ struct ContentView: View {
                 ConnectView()
             }
             .tabItem {
-                Label("Connect", systemImage: "eyeglasses")
+                Label("Protocol", systemImage: "eyeglasses")
+            }
+
+            NavigationStack {
+                StereoLabView()
+            }
+            .tabItem {
+                Label("Stereo 3D", systemImage: "view.3d")
             }
 
             NavigationStack {
                 DisplayHarnessView()
             }
             .tabItem {
-                Label("Display", systemImage: "rectangle.on.rectangle")
+                Label("Surfaces", systemImage: "rectangle.on.rectangle")
             }
 
             NavigationStack {

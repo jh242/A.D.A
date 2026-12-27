@@ -189,3 +189,111 @@ enum G1TextScreenStatus: UInt8, Sendable, Equatable {
     /// Full-width 576 px layout; single taps stay firmware-local.
     case fullWidth = 0x71
 }
+
+/// Startup action triggered by firmware head-up gesture (`0x08` `BLE_CMD_HEAD_UP_ACTION_SET`, `ble_proto.c:360-389`).
+enum G1HeadUpMode: UInt8, Sendable, Equatable, CaseIterable, Identifiable {
+    /// Opens stock firmware dashboard on head-up.
+    case dashboard = 0x00
+    /// Opens stock quick-note pane on head-up.
+    case quickNote = 0x01
+    /// Suppresses stock head-up popup while `imu_fusion.c:393` still emits `F5 02`/`03`.
+    case none = 0x02
+
+    var id: UInt8 { rawValue }
+
+    var label: String {
+        switch self {
+        case .dashboard: "Dashboard (0x00)"
+        case .quickNote: "QuickNote (0x01)"
+        case .none: "Suppressed (0x02)"
+        }
+    }
+}
+
+/// BLE transmission ordering for dual-arm `0x15` → `0x20` → `0x16` BMP uploads.
+enum G1StereoUploadStrategy: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case parallel = "Parallel (L ‖ R)"
+    case serialLeftThenRight = "Serial (L → R)"
+    case serialRightThenLeft = "Serial (R → L)"
+    case rawLeftOnly = "Raw Left TX Only"
+    case rawRightOnly = "Raw Right TX Only"
+
+    var id: String { rawValue }
+}
+
+/// Optical eye isolation mode (keeps dual-arm ESB barrier satisfied by sending a blank BMP to the muted eye).
+enum G1StereoEyeMask: String, Sendable, Equatable, CaseIterable, Identifiable {
+    case both = "Both Eyes"
+    case leftBlankRight = "Left (Blank R)"
+    case rightBlankLeft = "Right (Blank L)"
+
+    var id: String { rawValue }
+}
+
+/// Per-arm result & timing snapshot for a mono or stereoscopic BMP upload.
+struct G1StereoUploadReport: Sendable, Equatable {
+    let strategy: G1StereoUploadStrategy
+    let durationMs: Int
+    let leftSucceeded: Bool?
+    let rightSucceeded: Bool?
+    let leftCRC32: UInt32
+    let rightCRC32: UInt32
+    let leftChunks: Int
+    let rightChunks: Int
+
+    var succeeded: Bool {
+        (leftSucceeded ?? true) && (rightSucceeded ?? true)
+    }
+
+    var summary: String {
+        let lText = leftSucceeded.map { $0 ? String(format: "OK(%08X)", leftCRC32) : "ERR" } ?? "SKIP"
+        let rText = rightSucceeded.map { $0 ? String(format: "OK(%08X)", rightCRC32) : "ERR" } ?? "SKIP"
+        return "\(durationMs)ms · L:\(lText) · R:\(rText)"
+    }
+}
+
+/// Decoded structured readbacks from v1.66 GET / echo packets.
+enum G1ResponsePayload: Sendable, Equatable {
+    case deviceInfo(masterFW: String, slaveFW: String, leftBattery: Int, rightBattery: Int)
+    case brightness(level: Int, auto: Bool)
+    case silentMode(enabled: Bool, wearByte: UInt8)
+    case headUpMode(G1HeadUpMode)
+    case headUpAngle(degrees: Int, wearFlag: UInt8)
+    case runningApp(screenID: UInt8)
+    case rasterConfig(heightGear: Int, distanceGear: Int)
+
+    var summary: String {
+        switch self {
+        case .deviceInfo(let mFW, let sFW, let lBat, let rBat):
+            "M:\(mFW) S:\(sFW) Bat:\(lBat)%/\(rBat)%"
+        case .brightness(let level, let auto):
+            "level=\(level)/42 auto=\(auto ? "ON" : "OFF")"
+        case .silentMode(let enabled, let wear):
+            "silent=\(enabled ? "ON(0x0C)" : "OFF(0x0A)") wear=0x\(String(format: "%02X", wear))"
+        case .headUpMode(let mode):
+            "headUp=\(mode.label)"
+        case .headUpAngle(let deg, _):
+            "angle=\(deg)°"
+        case .runningApp(let id):
+            "screen=\(id) (0x\(String(format: "%02X", id)))"
+        case .rasterConfig(let h, let d):
+            "heightGear=\(h) distanceGear=\(d)"
+        }
+    }
+}
+
+/// Live snapshot of one-shot diagnostic readbacks and gesture counters for the Protocol Lab.
+struct G1ProtocolReadbacks: Sendable, Equatable {
+    var masterFirmware: String?
+    var slaveFirmware: String?
+    var headUpMode: G1HeadUpMode?
+    var silentModeEnabled: Bool?
+    var rasterHeightGear: Int?
+    var canvasDistanceGear: Int?
+    var runningAppID: UInt8?
+    var reportedHeadUpAngle: Int?
+    var reportedBrightness: Int?
+    var reportedAutoBrightness: Bool?
+    var headUpEventCount: Int = 0
+    var headDownEventCount: Int = 0
+}

@@ -15,6 +15,7 @@ final class G1DisplayController {
     enum ActiveSurface: Equatable, Sendable {
         case idle
         case customBMP
+        case stereoBMP(scene: String)
         case hybridCard
         case pagedText(page: Int, total: Int)
         case liveStream
@@ -23,6 +24,7 @@ final class G1DisplayController {
             switch self {
             case .idle: "Idle"
             case .customBMP: "Custom BMP (0x15)"
+            case .stereoBMP(let scene): "Stereo 3D (\(scene))"
             case .hybridCard: "Hybrid Card (0x0A)"
             case .pagedText(let page, let total): "Paged Text (\(page)/\(total))"
             case .liveStream: "Live Stream (0x52)"
@@ -35,6 +37,12 @@ final class G1DisplayController {
     private(set) var activeSurface: ActiveSurface = .idle
     private(set) var isBusy = false
     private(set) var lastPreviewImage: CGImage?
+    private(set) var lastPreviewLitPercent: Double?
+    private(set) var lastStereoAnaglyphImage: CGImage?
+    private(set) var lastStereoLeftImage: CGImage?
+    private(set) var lastStereoRightImage: CGImage?
+    private(set) var lastStereoReport: G1StereoUploadReport?
+    private(set) var lastStereoLitSummary: String?
     private(set) var lastTransferDurationMs: Int?
     private(set) var lastStatusMessage: String?
 
@@ -74,7 +82,9 @@ final class G1DisplayController {
             lastStatusMessage = "Failed to render SwiftUI view"
             return false
         }
-        lastPreviewImage = cgImage
+        let gray = G1CanvasRenderer.extractGrayscale(from: cgImage)
+        lastPreviewLitPercent = G1CanvasRenderer.litPixelPercent(grayscaleTopDown: gray)
+        lastPreviewImage = G1CanvasRenderer.makeMonochromeCGImage(grayscaleTopDown: gray) ?? cgImage
 
         guard session.connectionState.isConnected else {
             lastStatusMessage = "Rendered preview (not connected)"
@@ -102,7 +112,7 @@ final class G1DisplayController {
 
         // Encode 1-bpp BMP and compute CRC-32 off the main thread.
         let seq = await Task.detached(priority: .userInitiated) {
-            let bmp = G1CanvasRenderer.renderBMP(from: cgImage, invert: invert)
+            let bmp = G1CanvasRenderer.encodeBMP(grayscaleTopDown: gray, invert: invert)
             return G1PacketCodec.bmpUploadSequence(bmpData: bmp, maxWriteLength: maxWriteLen)
         }.value
 
@@ -123,6 +133,134 @@ final class G1DisplayController {
             lastStatusMessage = "BMP transfer failed or CRC mismatch"
         }
         return ok
+    }
+
+    /// Gate 0 Two-Speed Experiment: fires an instant `<60 ms` `0x4E` text toast and immediately
+    /// uploads a `0x15` 1-bpp BMP behind it so hardware testing can verify whether `0x4E` stays
+    /// cleanly visible until `0x16` flips the panel.
+    @discardableResult
+    func showPreToastThenCustomView<V: View>(
+        toast: String,
+        view: V,
+        invert: Bool = false
+    ) async -> Bool {
+        cancelActiveTasks()
+        guard session.connectionState.isConnected else {
+            lastStatusMessage = "Not connected"
+            return false
+        }
+        let maxWriteLen = session.transport.maxWriteLength(for: .both)
+        let toastPackets = G1PacketCodec.textSetPackets(
+            text: toast,
+            seq: session.nextSeq(),
+            status: .fullWidth,
+            maxWriteLength: maxWriteLen
+        )
+        for pkt in toastPackets {
+            _ = await session.commandQueue.send(pkt, to: .both, waitForAck: false)
+        }
+        return await showCustomView(view, invert: invert)
+    }
+
+    // MARK: - 1B. Stereoscopic Per-Eye 3D (`0x15` / `0x20` / `0x16` L != R)
+
+    /// Renders a `G1StereoScene` into Left & Right 1-bpp previews (works offline and live).
+    @discardableResult
+    func previewStereoScene(
+        _ scene: G1StereoScene,
+        calibration: G1StereoCalibration,
+        yawDegrees: Double = 28.0,
+        pitchDegrees: Double = 16.0
+    ) -> G1StereoFramePair {
+        let pair = G1StereoRenderer.renderScene(
+            scene,
+            calibration: calibration,
+            yawDegrees: yawDegrees,
+            pitchDegrees: pitchDegrees
+        )
+        updateStereoPreviewImages(from: pair)
+        return pair
+    }
+
+    @discardableResult
+    func sendStereoScene(
+        _ scene: G1StereoScene,
+        calibration: G1StereoCalibration,
+        yawDegrees: Double = 28.0,
+        pitchDegrees: Double = 16.0,
+        strategy: G1StereoUploadStrategy = .parallel,
+        interChunkDelayMs: UInt64 = 2,
+        invert: Bool = false
+    ) async -> Bool {
+        cancelActiveTasks()
+        let pair = previewStereoScene(
+            scene,
+            calibration: calibration,
+            yawDegrees: yawDegrees,
+            pitchDegrees: pitchDegrees
+        )
+
+        guard session.connectionState.isConnected else {
+            lastStatusMessage = "Rendered stereo preview (connect G1 to transmit)"
+            return false
+        }
+
+        isBusy = true
+        defer { isBusy = false }
+
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "G1StereoBMPUpload") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+            }
+        }
+
+        let leftMaxWrite = session.transport.maxWriteLength(for: .left)
+        let rightMaxWrite = session.transport.maxWriteLength(for: .right)
+
+        let (leftSeq, rightSeq) = await Task.detached(priority: .userInitiated) {
+            let leftBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.leftPixels, invert: invert)
+            let rightBMP = G1CanvasRenderer.encodeBMP(grayscaleTopDown: pair.rightPixels, invert: invert)
+            return (
+                G1PacketCodec.bmpUploadSequence(bmpData: leftBMP, maxWriteLength: leftMaxWrite),
+                G1PacketCodec.bmpUploadSequence(bmpData: rightBMP, maxWriteLength: rightMaxWrite)
+            )
+        }.value
+
+        suppressCloseEvents(for: 0.4)
+        let report = await session.commandQueue.sendStereoBMP(
+            left: leftSeq,
+            right: rightSeq,
+            strategy: strategy,
+            interChunkDelayMs: interChunkDelayMs
+        )
+        lastStereoReport = report
+        lastTransferDurationMs = report.durationMs
+
+        if report.succeeded {
+            activeSurface = .stereoBMP(scene: scene.shortName)
+            lastStatusMessage = "Stereo \(scene.shortName): \(report.summary)"
+        } else {
+            lastStatusMessage = "Stereo failed: \(report.summary)"
+        }
+        return report.succeeded
+    }
+
+    private func updateStereoPreviewImages(from pair: G1StereoFramePair) {
+        lastStereoAnaglyphImage = G1StereoRenderer.makeAnaglyphCGImage(from: pair)
+        lastStereoLeftImage = G1CanvasRenderer.makeMonochromeCGImage(grayscaleTopDown: pair.leftPixels)
+        lastStereoRightImage = G1CanvasRenderer.makeMonochromeCGImage(grayscaleTopDown: pair.rightPixels)
+        lastStereoLitSummary = String(
+            format: "L: %.1f%% lit · R: %.1f%% lit",
+            pair.leftLitPercent,
+            pair.rightLitPercent
+        )
     }
 
     // MARK: - 2. Hybrid Navigation Card (`0x0A`)

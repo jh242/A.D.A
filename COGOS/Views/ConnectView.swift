@@ -8,16 +8,20 @@ struct ConnectView: View {
     @State private var autoBrightness: Bool = true
     @State private var headUpAngle: Int = 25
     @State private var wearDetection: Bool = true
+    @State private var labRasterHeightGear: Int = 4
+    @State private var labDistanceGear: Int = 3
 
     var body: some View {
         Form {
             connectionSection
             discoveredPairsSection
             telemetrySection
+            protocolGateSection
+            rasterHardwareSection
             diagnosticsSection
             controlsSection
         }
-        .navigationTitle("A.D.A Connect")
+        .navigationTitle("A.D.A Protocol Lab")
         .onAppear {
             autoBrightness = session.autoBrightness
             headUpAngle = session.headUpAngle
@@ -25,6 +29,14 @@ struct ConnectView: View {
             if !session.autoBrightness {
                 manualBrightness = Double(session.brightnessLevel)
             }
+            if let h = session.readbacks.rasterHeightGear { labRasterHeightGear = h }
+            if let d = session.readbacks.canvasDistanceGear { labDistanceGear = d }
+        }
+        .onChange(of: session.readbacks.rasterHeightGear) { _, val in
+            if let val { labRasterHeightGear = val }
+        }
+        .onChange(of: session.readbacks.canvasDistanceGear) { _, val in
+            if let val { labDistanceGear = val }
         }
     }
 
@@ -39,12 +51,12 @@ struct ConnectView: View {
                 Button {
                     session.startScan()
                 } label: {
-                    Label("Scan for Even G1", systemImage: "dot.radiowaves.left.and.right")
+                    Label("Scan / Adopt Even G1", systemImage: "dot.radiowaves.left.and.right")
                 }
             case .scanning:
                 HStack {
                     ProgressView()
-                    Text("Scanning nearby…")
+                    Text("Scanning & checking ANCS…")
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Stop") { session.stopScan() }
@@ -95,17 +107,135 @@ struct ConnectView: View {
             LabeledContent("Case Battery", value: formatBattery(session.battery.casePercent, charging: session.battery.caseCharging))
             LabeledContent("Wear State", value: session.wearState.rawValue)
             LabeledContent("Brightness Echo", value: "\(session.brightnessLevel)/42")
+            HStack {
+                Text("Head-Up / Down (F5 02/03)")
+                Spacer()
+                Text("↑\(session.readbacks.headUpEventCount) · ↓\(session.readbacks.headDownEventCount)")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if session.readbacks.headUpEventCount > 0 || session.readbacks.headDownEventCount > 0 {
+                    Button("Reset") {
+                        session.resetHeadTiltCounters()
+                    }
+                    .font(.caption)
+                }
+            }
             LabeledContent("Last Event", value: session.lastEvent?.summary ?? "None")
         } header: {
-            Text("Passive Telemetry")
+            Text("Passive 0xF5 Telemetry")
         } footer: {
-            Text("Zero polling: battery, wear, and brightness update solely from firmware 0xF5 pushes. Sending [0x2C, 0x02] disables the 30 s idle disconnect.")
+            Text("Zero polling: battery, wear, and head-tilt update solely from firmware 0xF5 pushes.")
+        }
+    }
+
+    private var protocolGateSection: some View {
+        Section {
+            LabeledContent("Head-Up Mode (0x08)", value: session.readbacks.headUpMode?.label ?? "—")
+
+            HStack {
+                Button("Dashboard (0x00)") {
+                    Task { await session.pushHeadUpMode(.dashboard) }
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Suppress (0x02)") {
+                    Task { await session.pushHeadUpMode(.none) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .disabled(!session.connectionState.isConnected)
+
+            LabeledContent(
+                "Silent Mode (0x2B)",
+                value: session.readbacks.silentModeEnabled.map { $0 ? "ON (0x0C · 1Hz IMU)" : "OFF (0x0A)" } ?? "—"
+            )
+
+            HStack {
+                Button("Silent ON (03 0C)") {
+                    Task { await session.pushSilentMode(true) }
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Silent OFF Quiet (03 0A 01)") {
+                    Task { await session.pushSilentMode(false, suppressPopup: true) }
+                }
+                .buttonStyle(.bordered)
+            }
+            .disabled(!session.connectionState.isConnected)
+
+            LabeledContent(
+                "Running Screen (0x39)",
+                value: session.readbacks.runningAppID.map { "\($0) (0x\(String(format: "%02X", $0)))" } ?? "—"
+            )
+
+            Button {
+                Task { await session.queryAllReadbacksOnce() }
+            } label: {
+                Label("Probe All Readbacks Once (0x29/2B/2C/32/39/3B)", systemImage: "stethoscope")
+            }
+            .disabled(!session.connectionState.isConnected)
+        } header: {
+            Text("Posture & Gate 0 Protocol Probes")
+        } footer: {
+            Text("Desk-mode test: tap Suppress (0x02), look up at your upper monitor, and verify the lenses stay dark while F5 02 ↑ still increments.")
+        }
+    }
+
+    private var rasterHardwareSection: some View {
+        Section {
+            LabeledContent(
+                "Firmware Raster Config (0x3B)",
+                value: formatRasterReadback()
+            )
+
+            Stepper("Height Gear: \(labRasterHeightGear) (0..8)", value: $labRasterHeightGear, in: 0...8)
+            Stepper("Uniform Depth Gear: \(labDistanceGear) (1..9)", value: $labDistanceGear, in: 1...9)
+
+            HStack {
+                Button("Preview Gear (0x26 02)") {
+                    Task {
+                        await session.pushRasterHeightAndDepth(
+                            previewOpen: true,
+                            heightGear: labRasterHeightGear,
+                            distanceGear: labDistanceGear
+                        )
+                    }
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("Close Gear Preview") {
+                    Task {
+                        await session.pushRasterHeightAndDepth(
+                            previewOpen: false,
+                            heightGear: labRasterHeightGear,
+                            distanceGear: labDistanceGear
+                        )
+                        await session.exitDisplay()
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+            .disabled(!session.connectionState.isConnected)
+        } header: {
+            Text("Hardware Canvas Height & Uniform Depth (0x26 / 0x3B)")
+        } footer: {
+            Text("Firmware gear 1 (+22/-22 px near) .. gear 9 (-16/+16 px far) shifts the entire mono 576×136 window uniformly. Use the Stereo 3D tab for true multi-plane per-eye depth.")
         }
     }
 
     private var diagnosticsSection: some View {
         Section("iOS & BLE Diagnostics") {
             LabeledContent("iOS Mode (0x2C 0x02)", value: session.iosModeConfirmed ? "Confirmed" : "Pending")
+            LabeledContent(
+                "Firmware (M / S)",
+                value: "\(session.readbacks.masterFirmware ?? "—") / \(session.readbacks.slaveFirmware ?? "—")"
+            )
             LabeledContent("Left MTU Write Cap", value: formatBytes(session.leftMaxWriteLength))
             LabeledContent("Right MTU Write Cap", value: formatBytes(session.rightMaxWriteLength))
             LabeledContent("Low Power Mode", value: session.isLowPowerMode ? "On" : "Off")
@@ -114,8 +244,8 @@ struct ConnectView: View {
     }
 
     private var controlsSection: some View {
-        Section("One-Shot Controls") {
-            Toggle("Auto Brightness", isOn: $autoBrightness)
+        Section("One-Shot Device Controls") {
+            Toggle("Auto Brightness (01 00 01)", isOn: $autoBrightness)
                 .onChange(of: autoBrightness) { _, newValue in
                     Task {
                         await session.pushBrightness(
@@ -146,7 +276,7 @@ struct ConnectView: View {
                     Task { await session.pushHeadUpAngle(newValue) }
                 }
 
-            Toggle("Wear Detection", isOn: $wearDetection)
+            Toggle("Wear Detection (0x27)", isOn: $wearDetection)
                 .onChange(of: wearDetection) { _, newValue in
                     Task { await session.pushWearDetection(newValue) }
                 }
@@ -166,6 +296,14 @@ struct ConnectView: View {
             }
             .disabled(!session.connectionState.isConnected)
         }
+    }
+
+    private func formatRasterReadback() -> String {
+        guard let h = session.readbacks.rasterHeightGear,
+              let d = session.readbacks.canvasDistanceGear else {
+            return "—"
+        }
+        return "H:\(h) · D:\(d)"
     }
 
     private func formatBattery(_ percent: Int?, charging: Bool) -> String {

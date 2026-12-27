@@ -33,13 +33,8 @@ enum G1CanvasRenderer {
         return renderer.cgImage
     }
 
-    /// Converts any `CGImage` into a 576×136 uncompressed 1-bpp Windows BMP.
-    /// Safe to run off the main thread.
-    static func renderBMP(
-        from cgImage: CGImage,
-        threshold: UInt8 = 128,
-        invert: Bool = false
-    ) -> Data {
+    /// Extracts a top-down 576×136 8-bit grayscale buffer from any `CGImage`.
+    static func extractGrayscale(from cgImage: CGImage) -> [UInt8] {
         var grayPixels = [UInt8](repeating: 0, count: width * height)
 
         grayPixels.withUnsafeMutableBytes { rawBuffer in
@@ -61,6 +56,51 @@ enum G1CanvasRenderer {
             ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
 
+        return grayPixels
+    }
+
+    /// Percentage (`0.0...100.0`) of lit micro-LED pixels in a 576×136 buffer.
+    static func litPixelPercent(grayscaleTopDown pixels: [UInt8], threshold: UInt8 = 128) -> Double {
+        guard !pixels.isEmpty else { return 0 }
+        var lit = 0
+        for px in pixels where px >= threshold {
+            lit += 1
+        }
+        return (Double(lit) / Double(pixels.count)) * 100.0
+    }
+
+    /// Converts a top-down 576×136 8-bit buffer into a crisp 1-bpp thresholded `CGImage` for UI preview.
+    static func makeMonochromeCGImage(grayscaleTopDown pixels: [UInt8], threshold: UInt8 = 128) -> CGImage? {
+        guard pixels.count == width * height else { return nil }
+        var binary = [UInt8](repeating: 0, count: pixels.count)
+        for i in 0..<pixels.count where pixels[i] >= threshold {
+            binary[i] = 255
+        }
+        let data = Data(binary)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 8,
+            bytesPerRow: width,
+            space: grayColorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+
+    /// Converts any `CGImage` into a 576×136 uncompressed 1-bpp Windows BMP.
+    /// Safe to run off the main thread.
+    static func renderBMP(
+        from cgImage: CGImage,
+        threshold: UInt8 = 128,
+        invert: Bool = false
+    ) -> Data {
+        let grayPixels = extractGrayscale(from: cgImage)
         return encodeBMP(grayscaleTopDown: grayPixels, threshold: threshold, invert: invert)
     }
 

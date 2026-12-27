@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		02A47936B73D4A9B78B0CF63 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED625B9F47C1CC1453DBE54E /* ConnectView.swift */; };
 		0556F064E15DBB18C0587F6B /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66A057B9D941E76ED5381559 /* AppState.swift */; };
+		0B49DE5823772747EB5248D1 /* G1StereoRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CC9F140B401F64D40F45B9E /* G1StereoRenderer.swift */; };
 		1F4A6C183C2A579E75C77B21 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5FFC7DA5A8E8B87E1363FF0 /* ContentView.swift */; };
 		202FA7BFB6C8440C39036B15 /* G1PacketCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F50A9FB12063CB7554EB59B /* G1PacketCodec.swift */; };
 		2F6AB86206F4172574DB7CF6 /* G1PacketLogStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3B49A596EC120004A5A2C1B /* G1PacketLogStoreTests.swift */; };
@@ -22,6 +23,7 @@
 		8DF65250018717CB280BBDEC /* G1Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F47C4B14E12026F9C3DB917 /* G1Transport.swift */; };
 		93BB465AA35145A3431D24E6 /* G1PacketLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F19F64E089AAE4A1EBB2D9D7 /* G1PacketLogStore.swift */; };
 		993EDB99CF19C44B763EA564 /* G1DisplayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDD5A647C52C87BE435738F3 /* G1DisplayController.swift */; };
+		9B5896310D396361C4F85822 /* StereoLabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F7E4FB85B910115F7C2EC1 /* StereoLabView.swift */; };
 		AE29ADE0985E08A94CED8A8A /* G1Event.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CE7ED270EE565E6729A9D94 /* G1Event.swift */; };
 		B06E875AA331DD557E0B987C /* PacketLogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B13BC51A83C7A116C7C912A /* PacketLogsView.swift */; };
 		C8D8985F38C6DA2B0D52084F /* COGOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 290F37BACEFD772F577D71B3 /* COGOSApp.swift */; };
@@ -59,7 +61,9 @@
 		6FB1218DF2D8C02DE71F7EA8 /* G1Command.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G1Command.swift; sourceTree = "<group>"; };
 		7ECFFD495354B489E3989A72 /* COGOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = COGOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		88BE01EDA86CEC03690E3A04 /* G1CRC32Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G1CRC32Tests.swift; sourceTree = "<group>"; };
+		94F7E4FB85B910115F7C2EC1 /* StereoLabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StereoLabView.swift; sourceTree = "<group>"; };
 		9BAC342621F06223B280A50D /* G1CRC32.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G1CRC32.swift; sourceTree = "<group>"; };
+		9CC9F140B401F64D40F45B9E /* G1StereoRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G1StereoRenderer.swift; sourceTree = "<group>"; };
 		A096EC2FC6E902A754ABD323 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B0739DD36500B6D8DC9B9620 /* COGOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = COGOS.entitlements; sourceTree = "<group>"; };
 		BE10E69F5A2C0860E1D2C1A1 /* DemoCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoCards.swift; sourceTree = "<group>"; };
@@ -109,6 +113,7 @@
 				BE10E69F5A2C0860E1D2C1A1 /* DemoCards.swift */,
 				260D778136339B2A6A8A6C27 /* G1CanvasRenderer.swift */,
 				CDD5A647C52C87BE435738F3 /* G1DisplayController.swift */,
+				9CC9F140B401F64D40F45B9E /* G1StereoRenderer.swift */,
 			);
 			path = Display;
 			sourceTree = "<group>";
@@ -169,6 +174,7 @@
 				ED625B9F47C1CC1453DBE54E /* ConnectView.swift */,
 				BFB5054FCFF7FD3392255888 /* DisplayHarnessView.swift */,
 				4B13BC51A83C7A116C7C912A /* PacketLogsView.swift */,
+				94F7E4FB85B910115F7C2EC1 /* StereoLabView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -291,8 +297,10 @@
 				594A0E3EE52E07B31DF6F98C /* G1Identifiers.swift in Sources */,
 				202FA7BFB6C8440C39036B15 /* G1PacketCodec.swift in Sources */,
 				93BB465AA35145A3431D24E6 /* G1PacketLogStore.swift in Sources */,
+				0B49DE5823772747EB5248D1 /* G1StereoRenderer.swift in Sources */,
 				8DF65250018717CB280BBDEC /* G1Transport.swift in Sources */,
 				B06E875AA331DD557E0B987C /* PacketLogsView.swift in Sources */,
+				9B5896310D396361C4F85822 /* StereoLabView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

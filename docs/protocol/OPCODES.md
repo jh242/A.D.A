@@ -60,7 +60,7 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 | Value | Name | Meaning |
 |---|---|---|
 | `0x01` | `HW_SUB_USER_DATA_RESET` | Reset user data (destructive). |
-| `0x02` | `HW_SUB_HEIGHT_DEPTH` | Raster height/depth setting. |
+| `0x02` | `HW_SUB_HEIGHT_DEPTH` | `[0x26, 0x08, 0x00, seq, 0x02, previewOpen(0/1), heightGear(0..8), distanceGear(1..9)]` (`ble_proto.c:2934`, `ble_req.c:231`, `ui_raster_height.c:16`). |
 | `0x03` | `HW_SUB_GIVE_MIC_TRANSM_SEM` | Signal mic transmission semaphore. |
 | `0x04` | `HW_SUB_LUM_GEAR` | Luminance gear. |
 | `0x05` | `HW_SUB_DOUBLE_TAP_ACTION` | Persisted double-tap action binding. |
@@ -74,20 +74,20 @@ Synthesized from `src/ble/ble_cmd.h` and `report_event_to_phone` call sites in `
 |---|---|---|
 | `0x29` | `BLE_CMD_BRIGHTNESS_GET` | Returns `[0x29, 0x65, level, auto, ...]`. |
 | `0x2A` | `BLE_CMD_ANTI_SHAKE_GET` | Read anti-shake flag. |
-| `0x2B` | `BLE_CMD_SILENT_MODE_GET` | Read display/silent mode. |
-| `0x2C` | `BLE_CMD_DEVICE_INFO_GET` | `[0x2C, 0x02]` = **iOS** (`phone_is_ios = 1`, disables 30 s idle disconnect), `[0x2C, 0x01]` = Android (`phone_is_ios = 0`). Replies `[0x2C, 0x66, ...]`. |
+| `0x2B` | `BLE_CMD_SILENT_MODE_GET` | Returns `[0x2B, 0x69, displayMode(0x0A/0x0C), wearEvent, ...]`. |
+| `0x2C` | `BLE_CMD_DEVICE_INFO_GET` | `[0x2C, 0x02]` = **iOS** (`phone_is_ios = 1`, disables 30 s idle disconnect), `[0x2C, 0x01]` = Android (`phone_is_ios = 0`). Replies `[0x2C, 0x66, battL, battR, volt, curr, temp, mVer0..2, sVer0..2, ...]`. |
 | `0x2D` | `BLE_CMD_MAC_GET` | Master/node/slave MAC addresses. |
 | `0x2E` | `BLE_CMD_NOTIFI_WHITELIST_GET` | Read notification whitelist. |
-| `0x32` | `BLE_CMD_HEAD_UP_ANGLE_GET` | Read wakeup angle. |
+| `0x32` | `BLE_CMD_HEAD_UP_ANGLE_GET` | Returns `[0x32, 0x6D, angleDegrees, wearFlag, ...]`. |
 | `0x33` | `BLE_CMD_GLASSES_SN_GET` | Lens serial number. |
 | `0x34` | `BLE_CMD_DEVICE_SN_GET` | Glasses serial number. |
 | `0x35` | `BLE_CMD_ESB_CHANNEL_GET` | ESB radio channel. |
 | `0x36` | `BLE_CMD_NOTIF_COUNT_GET` | Stored notification count. |
 | `0x37` | `BLE_CMD_TIME_SINCE_BOOT_GET` | Uptime. |
 | `0x38` | `BLE_CMD_ANCS_ENABLE_GET` | ANCS enable state. |
-| `0x39` | `BLE_CMD_RUNNING_APP_GET` | `[0x39, 0x05, 0x00, seq, 0x00]` — currently active display task/screen ID (`ble_proto.c:3350`). |
+| `0x39` | `BLE_CMD_RUNNING_APP_GET` | `[0x39, 0x05, 0x00, seq, 0x00]` → replies `[0x39, 0x05, 0x00, seq, 0x00, screenID]` (`0xFF` on length error; `ble_proto.c:3350`). |
 | `0x3A` | `BLE_CMD_WEAR_DETECTION_GET` | Wear detection enabled flag. |
-| `0x3B` | `BLE_CMD_RASTER_CONFIG_GET` | Display raster config. |
+| `0x3B` | `BLE_CMD_RASTER_CONFIG_GET` | Returns `[0x3B, 0xC9, heightGear(0..8), distanceGear(1..9), ...]` (`ble_proto.c:3373`). |
 | `0x3C` | `BLE_CMD_NOTIF_AUTO_DISPLAY_GET` | Auto-display notification flag. |
 | `0x3D` | `BLE_CMD_LANGUAGE_SET` | Language setting (placed in GET range). |
 | `0x3E` | `BLE_CMD_BURIAL_POINT_GET` | Telemetry/diagnostics dump. |

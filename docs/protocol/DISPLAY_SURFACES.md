@@ -30,6 +30,18 @@ Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto t
 6. Hide / exit back to idle:
    `[0x18]`
 
+### Per-Eye Stereoscopic 3D (`L != R` BMP Upload & Hardware ESB Frame-Lock)
+Source: `src/ble/ble_proto.c:2867-2883`, `src/storage/file_storage.c:229-241`, `src/ui/ui_even_ai.c:185-192`, `src/ui/ui_raster_height.c:16-47`.
+
+Stock v1.66 supports **true binocular per-eye stereoscopic 3D** with zero firmware modifications:
+- **Independent Flash & CRC Verification:** Left (`_L_` slave) and Right (`_R_` master) each write their incoming `0x15` stream to their own local NOR flash at `0x001C0000` and check `0x16` (`BLE_CMD_BITMAP_SHOW`) against their **own local `LAST_FILE_CRC`**. Send `leftBMP` + `[0x16, crcLeftBE]` to `_L_` and `rightBMP` + `[0x16, crcRightBE]` to `_R_`. ESB never overwrites pixel data in `panel_buffer`.
+- **Hardware ESB Frame-Lock Barrier:** On `0x16`, each arm decodes its own `0x001C0000` BMP into its own `panel.panel_buffer` (`get_demo_image_source_from_flash()`), then sets `dash_buf->type = 0x0c` (Left/slave) and `0x0d` (Right/master). In `ui_even_ai.c:185-192`, neither arm calls `_reflash_fb_data_to_lcd` until ESB sync advances both to `0x0e` (`14`), flipping both JBD013VGA micro-LED panels on the **same ESB tick** with zero inter-eye tearing.
+- **Parallel Dual-Arm BLE Streaming:** Because `_L_` and `_R_` are independent BLE connections with separate L2CAP credit pools, streaming `leftBMP` and `rightBMP` concurrently (`async let`) completes in ~200 ms wall-clock (same latency as a mono upload).
+- **G1 Waveguide Disparity Sign Convention (`cal_panel_canvas_coord` in `ui_raster_height.c:16-47`):**
+  - **Near / Pop-Out (crossed disparity):** shift Left eye **right (`+d` px)** and Right eye **left (`-d` px)** (stock `canvas_distance_gear = 1` uses `+22 / -22` px).
+  - **Far / Recessed (uncrossed disparity):** shift Left eye **left (`-d` px)** and Right eye **right (`+d` px)** (stock `canvas_distance_gear = 9` uses `-16 / +16` px).
+  - **Binocular Comfort Invariants:** keep vertical disparity strictly `Δy = 0` (off-axis parallel frustum projection, never toe-in cameras), reserve `~8–16 px` dark left/right window margins to avoid stereo window violations, apply opaque foreground occlusion silhouettes so near planes mask background rules cleanly per eye, and keep intra-frame text disparity spreads subtle (`-4…+8 px`).
+
 ## 2. Dashboard Custom Canvas (`0x06` sub `0x07` `DASHBOARD_SUB_PANE_CANVAS`)
 
 Source: `src/ble/ble_proto.c` (`DASHBOARD_SUB_PANE_CANVAS`).

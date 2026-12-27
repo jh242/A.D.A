@@ -49,12 +49,61 @@ enum G1PacketCodec {
         Data([G1Opcode.brightnessGet.rawValue])
     }
 
-    static func setSilentMode(_ enabled: Bool) -> Data {
-        Data([G1Opcode.silentModeSet.rawValue, enabled ? 0x0C : 0x0A])
+    /// Sets display/silent mode (`0x03`).
+    /// - `0x0C` (12): Silent/DND ON (parks IMU loop at 1 Hz).
+    /// - `0x0A` (10): Normal mode; `suppressPopup = true` passes `0x01` in byte 2 to skip the stock exit banner (`ble_req.c:168`).
+    static func setSilentMode(_ enabled: Bool, suppressPopup: Bool = true) -> Data {
+        let suppress: UInt8 = (!enabled && suppressPopup) ? 0x01 : 0x00
+        return Data([G1Opcode.silentModeSet.rawValue, enabled ? 0x0C : 0x0A, suppress])
+    }
+
+    static func getSilentMode() -> Data {
+        Data([G1Opcode.silentModeGet.rawValue])
+    }
+
+    /// Sets firmware head-up startup action (`0x08` sub `0x03`, `ble_proto.c:377-388`).
+    static func setHeadUpMode(_ mode: G1HeadUpMode, seq: UInt8) -> Data {
+        Data([G1Opcode.headUpActionSet.rawValue, 0x06, 0x00, seq, 0x03, mode.rawValue])
+    }
+
+    /// Reads current firmware head-up startup action (`0x08` sub `0x04`, `ble_proto.c:371-376`).
+    static func getHeadUpMode(seq: UInt8) -> Data {
+        Data([G1Opcode.headUpActionSet.rawValue, 0x06, 0x00, seq, 0x04, 0x00])
     }
 
     static func setHeadUpAngle(_ degrees: Int) -> Data {
         Data([G1Opcode.headUpAngleSet.rawValue, UInt8(min(max(degrees, 0), 60)), 0x01])
+    }
+
+    static func getHeadUpAngle() -> Data {
+        Data([G1Opcode.headUpAngleGet.rawValue])
+    }
+
+    /// Reads hardware raster height (`0..8`) and uniform canvas distance gear (`1..9`) (`0x3B`, `ble_proto.c:3373`).
+    static func getRasterConfig() -> Data {
+        Data([G1Opcode.rasterConfigGet.rawValue])
+    }
+
+    /// Adjusts hardware raster vertical height (`0..8`) and uniform binocular canvas distance gear (`1..9`)
+    /// via `0x26` sub `0x02` (`HW_SUB_HEIGHT_DEPTH`, `ble_proto.c:2934`, `ble_req.c:231-251`).
+    static func setRasterHeightAndDepth(
+        previewOpen: Bool,
+        heightGear: Int,
+        distanceGear: Int,
+        seq: UInt8
+    ) -> Data {
+        let h = UInt8(min(max(heightGear, 0), 8))
+        let d = UInt8(min(max(distanceGear, 1), 9))
+        return Data([
+            G1Opcode.hardwareSet.rawValue,
+            0x08,
+            0x00,
+            seq,
+            G1HardwareSub.heightDepth.rawValue,
+            previewOpen ? 0x01 : 0x00,
+            h,
+            d
+        ])
     }
 
     static func setWearDetection(_ enabled: Bool) -> Data {
@@ -300,19 +349,100 @@ enum G1PacketCodec {
         Data([G1Opcode.evenAI.rawValue, 0x08, 0x00, seq, 0x01, mode, wakeupArg, actionStatus])
     }
 
-    // MARK: - ACK Parsing & Logging Helpers
+    // MARK: - ACK & Response Parsing
+
+    static func decodeResponse(from data: Data) -> G1ResponsePayload? {
+        guard let opcode = data.first else { return nil }
+        let s = data.startIndex
+
+        switch opcode {
+        case G1Opcode.deviceInfoGet.rawValue:
+            // [0x2C, 0x66, battL, battR, volt, curr, temp, m0, m1, m2, s0, s1, s2, ...] (`ble_proto.c:3247-3267`)
+            guard data.count >= 13, data[s + 1] == 0x66 else { return nil }
+            let mFW = "v\(data[s + 7]).\(data[s + 8]).\(data[s + 9])"
+            let sFW = "v\(data[s + 10]).\(data[s + 11]).\(data[s + 12])"
+            return .deviceInfo(
+                masterFW: mFW,
+                slaveFW: sFW,
+                leftBattery: Int(data[s + 2]),
+                rightBattery: Int(data[s + 3])
+            )
+
+        case G1Opcode.brightnessGet.rawValue:
+            // [0x29, 0x65, level, auto, ...] (`ble_proto.c:3231-3235`)
+            guard data.count >= 4, data[s + 1] == 0x65 else { return nil }
+            return .brightness(level: Int(data[s + 2]), auto: data[s + 3] != 0)
+
+        case G1Opcode.silentModeGet.rawValue:
+            // [0x2B, 0x69, displayMode(10/12), wearEvent, ...] (`ble_proto.c:3285-3288`)
+            guard data.count >= 4, data[s + 1] == 0x69 else { return nil }
+            return .silentMode(enabled: data[s + 2] == 0x0C, wearByte: data[s + 3])
+
+        case G1Opcode.headUpActionSet.rawValue:
+            // [0x08, 0x06, 0x00, seq, 0x03|0x04, mode] (`ble_proto.c:371-388`)
+            guard data.count >= 6,
+                  data[s + 1] == 0x06,
+                  (data[s + 4] == 0x03 || data[s + 4] == 0x04),
+                  let mode = G1HeadUpMode(rawValue: data[s + 5]) else {
+                return nil
+            }
+            return .headUpMode(mode)
+
+        case G1Opcode.headUpAngleGet.rawValue:
+            // [0x32, 0x6D, degrees, wearFlag, ...] (`ble_proto.c:3300-3304`)
+            guard data.count >= 4, data[s + 1] == 0x6D else { return nil }
+            return .headUpAngle(degrees: Int(data[s + 2]), wearFlag: data[s + 3])
+
+        case G1Opcode.runningAppGet.rawValue:
+            // [0x39, 0x05, 0x00, seq, 0x00, screenID] (`ble_proto.c:3358-3371`)
+            guard data.count >= 6, data[s + 1] == 0x05, data[s + 5] != 0xFF else { return nil }
+            return .runningApp(screenID: data[s + 5])
+
+        case G1Opcode.rasterConfigGet.rawValue:
+            // [0x3B, 0xC9, rasterHeight, canvasDistance, ...] (`ble_proto.c:3374-3379`)
+            guard data.count >= 4, data[s + 1] == G1AckStatus.done.rawValue else { return nil }
+            return .rasterConfig(heightGear: Int(data[s + 2]), distanceGear: Int(data[s + 3]))
+
+        default:
+            return nil
+        }
+    }
 
     static func decodeAck(from data: Data) -> (opcode: UInt8, status: G1AckStatus)? {
         guard let opcode = data.first else { return nil }
         let start = data.startIndex
 
-        // `0x2C` DEVICE_INFO_GET replies with [0x2C, 0x66, ...] (`ble_proto.c:3247`).
-        if opcode == G1Opcode.deviceInfoGet.rawValue, data.count >= 2, data[start + 1] == 0x66 {
+        // `0x2C` DEVICE_INFO_GET (`0x66`), `0x29` BRIGHTNESS_GET (`0x65`),
+        // `0x2B` SILENT_MODE_GET (`0x69`), `0x32` HEAD_UP_ANGLE_GET (`0x6D`).
+        if data.count >= 2 {
+            let tag = data[start + 1]
+            if (opcode == G1Opcode.deviceInfoGet.rawValue && tag == 0x66) ||
+               (opcode == G1Opcode.brightnessGet.rawValue && tag == 0x65) ||
+               (opcode == G1Opcode.silentModeGet.rawValue && tag == 0x69) ||
+               (opcode == G1Opcode.headUpAngleGet.rawValue && tag == 0x6D) {
+                return (opcode, .done)
+            }
+        }
+
+        // `0x08` HEAD_UP_ACTION_SET echoes [0x08, 0x06, 0x00, seq, sub, mode].
+        if opcode == G1Opcode.headUpActionSet.rawValue,
+           data.count >= 6,
+           data[start + 1] == 0x06,
+           data[start + 5] <= 2 {
             return (opcode, .done)
         }
 
+        // `0x39` RUNNING_APP_GET returns [0x39, 0x05, 0x00, seq, 0x00, screenID|0xFF].
+        if opcode == G1Opcode.runningAppGet.rawValue,
+           data.count >= 6,
+           data[start + 1] == 0x05 {
+            return (opcode, data[start + 5] == 0xFF ? .error : .done)
+        }
+
         // `0x16` BMP_SHOW returns [0x16, crc3, crc2, crc1, crc0, status, ...]
-        if opcode == G1Opcode.bitmapShow.rawValue, data.count >= 6,
+        // `0x26` HARDWARE_SET returns [0x26, 0x06, 0x00, seq, sub, status, ...]
+        if (opcode == G1Opcode.bitmapShow.rawValue || opcode == G1Opcode.hardwareSet.rawValue),
+           data.count >= 6,
            let status = G1AckStatus(rawValue: data[start + 5]) {
             return (opcode, status)
         }
@@ -343,6 +473,9 @@ enum G1PacketCodec {
         if let opcode = G1Opcode(rawValue: first) {
             if opcode == .fileUpload, data.count >= 2 {
                 return "\(opcode.label) chunk #\(data[data.startIndex + 1]) (\(data.count)B)"
+            }
+            if let payload = decodeResponse(from: data) {
+                return "\(opcode.label) → \(payload.summary)"
             }
             if let ack = decodeAck(from: data) {
                 let statusName: String = switch ack.status {
