@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.jackhu
   deploymentTarget:
     iOS: "26.0"
+    watchOS: "26.0"
   xcodeVersion: "16.0"
   generateEmptyDirectories: false
 
@@ -14,6 +15,10 @@ targets:
       - path: COGOS
         excludes:
           - README.md
+      - path: Shared
+    dependencies:
+      - target: COGOSWatch
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jackhu.cogos
@@ -27,6 +32,28 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: false
+
+  COGOSWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: COGOSWatch
+      - path: Shared
+      - path: COGOS/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jackhu.cogos.watchkitapp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: GQNYY47R5M
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_CFBundleDisplayName: A.D.A
+        INFOPLIST_KEY_WKApplication: YES
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: com.jackhu.cogos
+        MARKETING_VERSION: "2.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
 
   COGOSTests:
     type: bundle.unit-test

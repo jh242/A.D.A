@@ -59,7 +59,12 @@ final class G1DeviceSession {
     private(set) var iosModeConfirmed = false
     private(set) var discoveredPairs: [G1DiscoveredPair] = []
     private(set) var battery = G1BatteryState()
-    private(set) var wearState: G1WearState = .unknown
+    @ObservationIgnored var onWearLost: (() -> Void)?
+    private(set) var wearState: G1WearState = .unknown {
+        didSet {
+            if oldValue == .worn && wearState != .worn { onWearLost?() }
+        }
+    }
     private(set) var brightnessLevel: Int = 0
     private(set) var autoBrightness: Bool = true
     private(set) var headUpAngle: Int = 25
@@ -301,6 +306,9 @@ final class G1DeviceSession {
             } else {
                 self.didSendConnectHandshake = false
                 if self.iosModeConfirmed { self.iosModeConfirmed = false }
+                self.readbacks.headUpMode = nil
+                self.readbacks.headUpMicDisabled = nil
+                self.readbacks.silentModeEnabled = nil
                 if self.wearState != .unknown { self.wearState = .unknown }
             }
         }
@@ -483,6 +491,12 @@ final class G1DeviceSession {
             if wearState != .inCaseLidOpen { wearState = .inCaseLidOpen }
         case .inCaseLidClosed:
             if wearState != .inCaseLidClosed { wearState = .inCaseLidClosed }
+        case .silentModeEnabledOrThermalAlert:
+            // Ambiguous event: suppress unsolicited content until a readback
+            // or explicit silent-off event confirms normal operation.
+            readbacks.silentModeEnabled = nil
+        case .silentModeDisabled:
+            readbacks.silentModeEnabled = false
         case .brightnessEcho(_, let level):
             if brightnessLevel != level { brightnessLevel = level }
         case .headUp:

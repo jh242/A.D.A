@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DisplayHarnessView: View {
+    @Environment(AppState.self) private var app
     @Environment(G1DeviceSession.self) private var session
     @Environment(G1DisplayController.self) private var display
 
@@ -41,6 +42,7 @@ struct DisplayHarnessView: View {
 
     var body: some View {
         Form {
+            interactionSection
             previewSection
             bmpSection
             hybridNavSection
@@ -48,6 +50,42 @@ struct DisplayHarnessView: View {
             statusSection
         }
         .navigationTitle("2D Surfaces Lab")
+    }
+
+    private var interactionSection: some View {
+        @Bindable var glance = app.glance
+        return Section {
+            LabeledContent("Session", value: glance.status)
+            if let selection = glance.selection {
+                Text(selection.text).font(.callout.monospaced())
+            }
+            Button("Load two sample cards") {
+                let expiry = Date().addingTimeInterval(600)
+                glance.publish(GlanceCard(id: "lab.intro", pages: [
+                    "A.D.A   1/2\nAmbient card\nNext to expand",
+                    "A.D.A   2/2\nDetail page\nNext for another card"
+                ], expiresAt: expiry))
+                glance.publish(GlanceCard(id: "lab.second", pages: ["Second card\nPrevious to go back"], expiresAt: expiry))
+            }
+            .disabled(glance.isOpen)
+            HStack {
+                Button("Show") { glance.submit(.show) }
+                Spacer()
+                Button("Previous") { glance.submit(.previous) }
+                Spacer()
+                Button("Next") { glance.submit(.next) }
+                Spacer()
+                Button("Close") { glance.submit(.dismiss) }
+            }
+            .buttonStyle(.borderless)
+            Toggle("Show on head-up", isOn: $glance.tiltEnabled)
+            Toggle("Headphone gestures", isOn: $glance.gesturesEnabled)
+                .disabled(glance.isOpen)
+        } header: {
+            Text("Shared interaction lab")
+        } footer: {
+            Text("Samples stay in memory for 10 minutes. Wear G1 and choose Suppress under Protocol for head-up. Nod for next, shake to close. Compatible headphones and motion access required. Cards close automatically.")
+        }
     }
 
     private var previewAspectRatio: CGFloat {

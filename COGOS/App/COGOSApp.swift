@@ -30,6 +30,9 @@ struct COGOSApp: App {
                 .environment(appState.logStore)
                 .onChange(of: scenePhase) { _, newPhase in
                     appState.session.handleScenePhase(newPhase)
+                    if newPhase == .active {
+                        Task { await appState.glance.reconcileDeadline() }
+                    }
                 }
         }
     }

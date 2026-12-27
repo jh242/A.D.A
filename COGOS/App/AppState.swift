@@ -12,6 +12,8 @@ final class AppState {
     let logStore: G1PacketLogStore
     let session: G1DeviceSession
     let display: G1DisplayController
+    let glance: GlanceSession
+    private let watch: WatchBridge
     @ObservationIgnored private var started = false
 
     private init() {
@@ -19,12 +21,22 @@ final class AppState {
         let session = G1DeviceSession(logStore: logStore)
         self.logStore = logStore
         self.session = session
-        self.display = G1DisplayController(session: session)
+        let display = G1DisplayController(session: session)
+        let glance = GlanceSession(display: display)
+        self.display = display
+        self.glance = glance
+        self.watch = WatchBridge(glance: glance)
+        display.glance = glance
+        session.onWearLost = { [weak display, weak glance] in
+            guard let display, display.isBusy || display.activeSurface != .idle || glance?.isOpen == true else { return }
+            Task { await display.clear() }
+        }
     }
 
     func start() {
         guard !started else { return }
         started = true
+        watch.start()
         session.start()
     }
 }
