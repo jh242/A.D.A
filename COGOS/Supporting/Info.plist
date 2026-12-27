@@ -46,6 +46,10 @@
 	<string>A.D.A uses Bluetooth to connect to your Even Realities G1 smart glasses.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>A.D.A uses Bluetooth to connect to your Even Realities G1 smart glasses.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Find nearby subway arrivals and local weather when you request cards. Subway lookup sends rounded coordinates to WTFT; weather uses Apple Weather.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Show your next timed event and its location on your glasses. A.D.A only reads events and never edits your calendar.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>A.D.A uses the microphone for hands-free voice input.</string>
 	<key>NSMotionUsageDescription</key>

@@ -315,7 +315,7 @@ final class G1Transport: NSObject, @unchecked Sendable {
         timeout: Duration = .seconds(2)
     ) async -> Bool {
         let ready = await waitUntilReadyToWrite(arm: arm, timeout: timeout)
-        guard ready else { return false }
+        guard ready, !Task.isCancelled else { return false }
         return await withCheckedContinuation { cont in
             bleQueue.async { [weak self] in
                 guard let self else {
@@ -935,8 +935,14 @@ extension G1Transport: CBPeripheralDelegate {
 
 // MARK: - Command Queue Actor
 
-/// Serializes outbound commands per arm/opcode with unique waiter IDs,
-/// instant disconnect cancellation, and CoreBluetooth backpressure.
+protocol G1CommandTransport: Sendable {
+    func writeWithBackpressure(_ data: Data, to arm: G1Arm, log: Bool, timeout: Duration) async -> Bool
+    func reportError(category: G1DiagnosticError.Category, arm: G1Arm?, message: String)
+}
+extension G1Transport: G1CommandTransport {}
+
+/// Actor isolation alone doesn't serialize transactions across an await. Hold
+/// one FIFO slot for the entire logical update; ACK delivery never takes a slot.
 actor G1CommandQueue {
     private struct WaiterKey: Hashable {
         let arm: G1Arm
@@ -952,30 +958,73 @@ actor G1CommandQueue {
 
     private struct Waiter {
         let id: UUID
+        let request: Data
         let continuation: CheckedContinuation<WaitOutcome, Never>
+        let writer: Task<Void, Never>
     }
 
-    private let transport: G1Transport
+    private let transport: any G1CommandTransport
     private var waiters: [WaiterKey: Waiter] = [:]
+    private var queued: [CheckedContinuation<Void, Never>] = []
+    private var connectionGeneration = 0
+    private var transactionGeneration: Int?
 
-    init(transport: G1Transport) {
+    init(transport: any G1CommandTransport) {
         self.transport = transport
+    }
+
+    private func begin() async {
+        let generation = connectionGeneration
+        if transactionGeneration != nil {
+            await withCheckedContinuation { queued.append($0) }
+        }
+        transactionGeneration = generation
+    }
+
+    private func end() {
+        if queued.isEmpty { transactionGeneration = nil }
+        else { queued.removeFirst().resume() }
+    }
+
+    private var valid: Bool {
+        transactionGeneration == connectionGeneration && !Task.isCancelled
     }
 
     /// Feeds incoming non-event packets to resolve matching ACK waiters.
     func deliver(arm: G1Arm, data: Data) {
         guard let ack = G1PacketCodec.decodeAck(from: data) else { return }
         let key = WaiterKey(arm: arm, opcode: ack.opcode)
-        guard let waiter = waiters.removeValue(forKey: key) else { return }
+        guard let waiter = waiters[key] else { return }
+        // Where the firmware echoes a correlation field, ignore late replies
+        // for a previous transaction even if the opcode is identical.
+        let request = waiter.request
+        switch G1Opcode(rawValue: ack.opcode) {
+        case .hardwareSet, .headUpActionSet, .navigationInfo, .runningAppGet:
+            guard data.count >= 5, request.count >= 5,
+                  data.dropFirst(3).prefix(2) == request.dropFirst(3).prefix(2) else { return }
+        case .hardwareGet:
+            guard data.count >= 2, request.count >= 2, data.prefix(2) == request.prefix(2) else { return }
+        case .bitmapShow:
+            guard data.prefix(5) == request.prefix(5) else { return }
+        case .textSet:
+            // Final master redraw ACK: [4E, status, seq, count, lastIndex].
+            guard data.count >= 5, request.count >= 4,
+                  data.dropFirst(2).prefix(3) == request.dropFirst().prefix(3) else { return }
+        default: break
+        }
+        waiters.removeValue(forKey: key)
+        waiter.writer.cancel()
         waiter.continuation.resume(returning: .ack(ack.status))
     }
 
     /// Immediately fails pending ACK waiters on disconnect so callers never hang.
     func cancelAllWaiters(for arm: G1Arm? = nil) {
+        connectionGeneration &+= 1
         if let arm {
             let matchingKeys = waiters.keys.filter { $0.arm == arm }
             for key in matchingKeys {
                 if let waiter = waiters.removeValue(forKey: key) {
+                    waiter.writer.cancel()
                     waiter.continuation.resume(returning: .cancelled)
                 }
             }
@@ -984,6 +1033,7 @@ actor G1CommandQueue {
         let all = waiters.values
         waiters.removeAll()
         for waiter in all {
+            waiter.writer.cancel()
             waiter.continuation.resume(returning: .cancelled)
         }
     }
@@ -996,19 +1046,53 @@ actor G1CommandQueue {
         waitForAck: Bool = true,
         timeout: Duration = .milliseconds(800)
     ) async -> Bool {
+        await begin()
+        defer { end() }
+        return await sendPacket(data, to: target, waitForAck: waitForAck, timeout: timeout)
+    }
+
+    /// Keep the chunks of a native text update together on both arms.
+    func sendDisplayPackets(_ packets: [Data], confirmTextRedraw: Bool = false) async -> Bool {
+        await begin()
+        defer { end() }
+        for (index, packet) in packets.enumerated() {
+            guard await sendPacket(packet, to: .left, waitForAck: false, timeout: .seconds(2)) else { return false }
+            if confirmTextRedraw && index == packets.count - 1 {
+                guard packet.first == G1Opcode.textSet.rawValue,
+                      await sendAndAwaitAck(packet, arm: .right, opcode: G1Opcode.textSet.rawValue,
+                                            timeout: .seconds(1)) == .done else { return false }
+            } else {
+                guard await sendPacket(packet, to: .right, waitForAck: false, timeout: .seconds(2)) else { return false }
+            }
+        }
+        return !packets.isEmpty && valid
+    }
+
+    /// Cleanup is best-effort on each available arm. A failed stop must not
+    /// suppress the subsequent exit, or prevent the other lens from clearing.
+    func sendCleanup(_ packets: [Data], to target: G1Target) async {
+        await begin()
+        defer { end() }
+        for packet in packets {
+            _ = await sendPacket(packet, to: target, waitForAck: false, timeout: .seconds(2))
+        }
+    }
+
+    private func sendPacket(_ data: Data, to target: G1Target, waitForAck: Bool, timeout: Duration) async -> Bool {
         var allSucceeded = true
         for arm in target.arms {
+            guard valid else { return false }
             if waitForAck, let opcode = data.first {
                 let status = await sendAndAwaitAck(data, arm: arm, opcode: opcode, timeout: timeout)
                 if status == .error || status == nil {
                     allSucceeded = false
                 }
             } else {
-                let dispatched = await transport.writeWithBackpressure(data, to: arm)
+                let dispatched = await transport.writeWithBackpressure(data, to: arm, log: true, timeout: .seconds(2))
                 if !dispatched { allSucceeded = false }
             }
         }
-        return allSucceeded
+        return allSucceeded && valid
     }
 
     /// Streams identical `0x15` BMP upload packets concurrently to both L and R arms.
@@ -1048,6 +1132,8 @@ actor G1CommandQueue {
         postFinishDelayMs: UInt64 = 250,
         encodeMs: Int = 0
     ) async -> G1StereoUploadReport {
+        await begin()
+        defer { end() }
         let start = Date()
         let leftOK: Bool?
         let rightOK: Bool?
@@ -1176,8 +1262,8 @@ actor G1CommandQueue {
             streamMs: streamMs,
             finishAckMs: finishAckMs,
             showAckMs: showAckMs,
-            leftSucceeded: leftOK,
-            rightSucceeded: rightOK,
+            leftSucceeded: leftOK.map { $0 && valid },
+            rightSucceeded: rightOK.map { $0 && valid },
             leftCRC32: left.crc32,
             rightCRC32: right.crc32,
             leftChunks: left.chunks.count,
@@ -1218,8 +1304,9 @@ actor G1CommandQueue {
         interChunkDelayMs: UInt64
     ) async -> Bool {
         for (idx, chunk) in chunks.enumerated() {
+            guard valid, chunks.count <= 256 else { return false }
             let shouldLog = idx == 0 || idx == chunks.count - 1 || idx % 15 == 0
-            let ok = await transport.writeWithBackpressure(chunk, to: arm, log: shouldLog)
+            let ok = await transport.writeWithBackpressure(chunk, to: arm, log: shouldLog, timeout: .seconds(2))
             guard ok else {
                 transport.reportError(
                     category: .ble,
@@ -1236,7 +1323,7 @@ actor G1CommandQueue {
     }
 
     private func sendArmStep(_ data: Data, arm: G1Arm, timeout: Duration) async -> Bool {
-        guard let opcode = data.first else { return false }
+        guard valid, let opcode = data.first else { return false }
         let status = await sendAndAwaitAck(data, arm: arm, opcode: opcode, timeout: timeout)
         return status != nil && status != .error
     }
@@ -1248,25 +1335,26 @@ actor G1CommandQueue {
         timeout: Duration
     ) async -> G1AckStatus? {
         let key = WaiterKey(arm: arm, opcode: opcode)
-        if let prev = waiters.removeValue(forKey: key) {
-            prev.continuation.resume(returning: .cancelled)
-        }
+        guard valid, waiters[key] == nil else { return nil }
 
         let startedAt = Date()
         let waiterID = UUID()
-        let outcome: WaitOutcome = await withCheckedContinuation { continuation in
-            self.waiters[key] = Waiter(id: waiterID, continuation: continuation)
-
-            Task { [weak self] in
-                guard let self else { return }
-                let wrote = await self.transport.writeWithBackpressure(data, to: arm)
-                if !wrote {
-                    await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .writeFailed)
-                    return
+        let outcome: WaitOutcome = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let writer = Task { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    let wrote = await self.transport.writeWithBackpressure(data, to: arm, log: true, timeout: .seconds(2))
+                    if !wrote {
+                        await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .writeFailed)
+                        return
+                    }
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .timeout)
                 }
-                try? await Task.sleep(for: timeout)
-                await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .timeout)
+                self.waiters[key] = Waiter(id: waiterID, request: data, continuation: continuation, writer: writer)
             }
+        } onCancel: {
+            Task { await self.resolveWaiter(key: key, waiterID: waiterID, outcome: .cancelled) }
         }
 
         let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
@@ -1303,6 +1391,7 @@ actor G1CommandQueue {
     private func resolveWaiter(key: WaiterKey, waiterID: UUID, outcome: WaitOutcome) {
         guard let current = waiters[key], current.id == waiterID else { return }
         waiters.removeValue(forKey: key)
+        current.writer.cancel()
         current.continuation.resume(returning: outcome)
     }
 }

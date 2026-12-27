@@ -11,9 +11,10 @@ import UIKit
 /// 4. Live Word-by-Word Streaming Text (`0x52` + active-only `0x53` keepalive)
 @MainActor
 @Observable
-final class G1DisplayController {
+final class G1DisplayController: GlanceDisplay {
     enum ActiveSurface: Equatable, Sendable {
         case idle
+        case glance
         case customBMP
         case stereoBMP(scene: String)
         case hybridCard
@@ -23,6 +24,7 @@ final class G1DisplayController {
         var label: String {
             switch self {
             case .idle: "Idle"
+            case .glance: "Glance"
             case .customBMP: "Custom BMP (0x15)"
             case .stereoBMP(let scene): "Stereo 3D (\(scene))"
             case .hybridCard: "Hybrid Card (0x0A)"
@@ -33,6 +35,7 @@ final class G1DisplayController {
     }
 
     @ObservationIgnored private let session: G1DeviceSession
+    @ObservationIgnored weak var glance: GlanceSession?
 
     private(set) var activeSurface: ActiveSurface = .idle
     private(set) var isBusy = false
@@ -47,6 +50,10 @@ final class G1DisplayController {
     private(set) var lastStatusMessage: String?
 
     @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var uploadTask: Task<G1StereoUploadReport, Never>?
+    @ObservationIgnored private var boardBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var revision = 0
+    private var clearing = false
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var autoDismissTask: Task<Void, Never>?
     @ObservationIgnored private var pagedTexts: [String] = []
@@ -65,8 +72,92 @@ final class G1DisplayController {
 
     deinit {
         eventTask?.cancel()
+        uploadTask?.cancel()
         streamTask?.cancel()
         autoDismissTask?.cancel()
+    }
+
+    // The lab never gets preempted by a glance. 0x31 has its own 16-second
+    // firmware timeout in case iOS suspends before our earlier explicit exit.
+    var canShowGlance: Bool {
+        session.connectionState.isConnected && session.wearState == .worn
+            && !isBusy && !clearing && (activeSurface == .idle || activeSurface == .glance)
+    }
+
+    var policy: GlancePolicy {
+        let batteries = [session.battery.leftPercent, session.battery.rightPercent].compactMap { $0 }
+        return GlancePolicy(quiet: session.readbacks.silentModeEnabled != false,
+                            conservingPower: session.isLowPowerMode || session.thermalState.rawValue >= 2
+                                || batteries.contains { $0 <= 15 })
+    }
+
+    func showGlance(_ text: String, board: ContextBoard?) async -> Bool {
+        guard canShowGlance, !Task.isCancelled else { return false }
+        let maxWrite = session.transport.maxWriteLength(for: .both)
+        guard maxWrite >= 25 else { return false }
+        activeSurface = .glance
+        if let board, !policy.conservingPower,
+           let image = G1CanvasRenderer.snapshotView(ContextBoardView(board: board)),
+           beginBoardLifetime() {
+            let start = Date()
+            let pixels = G1CanvasRenderer.extractGrayscale(from: image)
+            let sequence = await Task.detached(priority: .userInitiated) {
+                let data = G1CanvasRenderer.encodePanelBMP(from576x136: pixels)
+                return G1PacketCodec.bmpUploadSequence(bmpData: data, maxWriteLength: maxWrite)
+            }.value
+            guard canShowGlance, !Task.isCancelled else { return false }
+            let report = await upload(left: sequence, right: sequence, strategy: .parallel,
+                                      interChunkDelayMs: 14, postFinishDelayMs: 250,
+                                      encodeMs: Int(Date().timeIntervalSince(start) * 1000))
+            return report.succeeded && canShowGlance
+        }
+        let packets = G1PacketCodec.textSetPackets(text: text, seq: session.nextSeq(),
+                                                  status: .openTapSurface, maxWriteLength: maxWrite)
+        let sent = await session.commandQueue.sendDisplayPackets(packets, confirmTextRedraw: true)
+        return sent && canShowGlance
+    }
+
+    // Bitmap mode lacks the native text timeout. Request a bounded window
+    // for upload + explicit exit, falling back to text if iOS declines.
+    private func beginBoardLifetime() -> Bool {
+        if boardBackgroundTask == .invalid {
+            boardBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "G1Board") { [weak self] in
+                self?.glance?.submit(.dismiss)
+                self?.endBoardLifetime()
+            }
+        }
+        return boardBackgroundTask != .invalid
+    }
+
+    private func endBoardLifetime() {
+        guard boardBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(boardBackgroundTask)
+        boardBackgroundTask = .invalid
+    }
+
+    func clearGlance() async {
+        guard activeSurface == .glance else { return }
+        await clearSurface()
+        endBoardLifetime()
+    }
+
+    private var canStartLab: Bool {
+        !isBusy && !clearing && activeSurface != .glance && glance?.isOpen != true
+    }
+
+    private func upload(
+        left: G1PacketCodec.BMPUploadSequence, right: G1PacketCodec.BMPUploadSequence,
+        strategy: G1StereoUploadStrategy, interChunkDelayMs: UInt64, postFinishDelayMs: UInt64, encodeMs: Int
+    ) async -> G1StereoUploadReport {
+        let task = Task {
+            await session.commandQueue.sendStereoBMP(
+                left: left, right: right, strategy: strategy, interChunkDelayMs: interChunkDelayMs,
+                postFinishDelayMs: postFinishDelayMs, encodeMs: encodeMs
+            )
+        }
+        uploadTask = task
+        defer { uploadTask = nil }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
     // MARK: - 1. Custom 1-bpp BMP (`0x15` / `0x20` / `0x16`)
@@ -82,7 +173,9 @@ final class G1DisplayController {
         postFinishDelayMs: UInt64 = 250,
         autoDismissAfter: Duration? = nil
     ) async -> Bool {
+        guard canStartLab else { return false }
         cancelActiveTasks()
+        let token = revision
         guard let cgImage = G1CanvasRenderer.snapshotView(view) else {
             lastStatusMessage = "Failed to render SwiftUI view"
             return false
@@ -142,7 +235,8 @@ final class G1DisplayController {
         let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
 
         suppressCloseEvents(for: 0.4)
-        let report = await session.commandQueue.sendStereoBMP(
+        guard revision == token, !Task.isCancelled else { return false }
+        let report = await upload(
             left: seq,
             right: seq,
             strategy: .parallel,
@@ -150,6 +244,7 @@ final class G1DisplayController {
             postFinishDelayMs: postFinishDelayMs,
             encodeMs: encodeMs
         )
+        guard revision == token else { return false }
         lastTransferDurationMs = report.durationMs
         session.logStore.recordBenchmark(
             G1BenchmarkSample(
@@ -184,7 +279,9 @@ final class G1DisplayController {
         interChunkDelayMs: UInt64 = 14,
         postFinishDelayMs: UInt64 = 250
     ) async -> Bool {
+        guard canStartLab else { return false }
         cancelActiveTasks()
+        let token = revision
         let pixels = G1CanvasRenderer.makeFullPanelRulerPixels()
         lastPreviewLitPercent = G1CanvasRenderer.litPixelPercent(grayscaleTopDown: pixels)
         lastPreviewImage = G1CanvasRenderer.makeMonochromeCGImage(
@@ -215,7 +312,8 @@ final class G1DisplayController {
         let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
 
         suppressCloseEvents(for: 0.4)
-        let report = await session.commandQueue.sendStereoBMP(
+        guard revision == token, !Task.isCancelled else { return false }
+        let report = await upload(
             left: seq,
             right: seq,
             strategy: .parallel,
@@ -223,6 +321,7 @@ final class G1DisplayController {
             postFinishDelayMs: postFinishDelayMs,
             encodeMs: encodeMs
         )
+        guard revision == token else { return false }
         lastTransferDurationMs = report.durationMs
         session.logStore.recordBenchmark(
             G1BenchmarkSample(
@@ -263,7 +362,9 @@ final class G1DisplayController {
         interChunkDelayMs: UInt64 = 14,
         postFinishDelayMs: UInt64 = 250
     ) async -> Bool {
+        guard canStartLab else { return false }
         cancelActiveTasks()
+        let token = revision
         guard session.connectionState.isConnected else {
             lastStatusMessage = "Not connected"
             return false
@@ -275,9 +376,10 @@ final class G1DisplayController {
             status: .fullWidth,
             maxWriteLength: maxWriteLen
         )
-        for pkt in toastPackets {
-            _ = await session.commandQueue.send(pkt, to: .both, waitForAck: false)
-        }
+        isBusy = true
+        let sent = await session.commandQueue.sendDisplayPackets(toastPackets)
+        isBusy = false
+        guard sent, revision == token else { return false }
         return await showCustomView(
             view,
             invert: invert,
@@ -320,7 +422,9 @@ final class G1DisplayController {
         postFinishDelayMs: UInt64 = 250,
         invert: Bool = false
     ) async -> Bool {
+        guard canStartLab else { return false }
         cancelActiveTasks()
+        let token = revision
         let pair = previewStereoScene(
             scene,
             calibration: calibration,
@@ -384,7 +488,8 @@ final class G1DisplayController {
         let encodeMs = Int(Date().timeIntervalSince(tEncode) * 1000)
 
         suppressCloseEvents(for: 0.4)
-        let report = await session.commandQueue.sendStereoBMP(
+        guard revision == token, !Task.isCancelled else { return false }
+        let report = await upload(
             left: leftSeq,
             right: rightSeq,
             strategy: strategy,
@@ -392,6 +497,7 @@ final class G1DisplayController {
             postFinishDelayMs: postFinishDelayMs,
             encodeMs: encodeMs
         )
+        guard revision == token else { return false }
         lastStereoReport = report
         lastTransferDurationMs = report.durationMs
         session.logStore.recordBenchmark(
@@ -448,7 +554,9 @@ final class G1DisplayController {
         turnDistance: String = "60 m",
         speed: String = ""
     ) async -> Bool {
+        guard canStartLab else { return false }
         cancelActiveTasks()
+        let token = revision
         guard session.connectionState.isConnected else {
             lastStatusMessage = "Not connected"
             return false
@@ -472,8 +580,10 @@ final class G1DisplayController {
             speed: speed
         )
 
-        _ = await session.commandQueue.send(initPkt, to: .both, waitForAck: true)
+        guard await session.commandQueue.send(initPkt, to: .both, waitForAck: true),
+              revision == token else { return false }
         let ok = await session.commandQueue.send(cardPkt, to: .both, waitForAck: false)
+        guard revision == token else { return false }
         let elapsed = Int(Date().timeIntervalSince(start) * 1000)
         lastTransferDurationMs = elapsed
         session.logStore.recordBenchmark(
@@ -491,7 +601,7 @@ final class G1DisplayController {
                 detail: "x=\(x) y=\(y) dir=\(direction)"
             )
         )
-        activeSurface = .hybridCard
+        if ok { activeSurface = .hybridCard }
         lastStatusMessage = ok ? "Hybrid card sent (\(elapsed) ms)" : "Hybrid card failed"
         return ok
     }
@@ -500,8 +610,9 @@ final class G1DisplayController {
 
     @discardableResult
     func showPagedText(_ pages: [String]) async -> Bool {
+        guard canStartLab, !pages.isEmpty, pages.count <= 255 else { return false }
         cancelActiveTasks()
-        guard !pages.isEmpty else { return false }
+        let token = revision
         pagedTexts = pages
         currentPageIndex = 0
 
@@ -516,9 +627,10 @@ final class G1DisplayController {
         suppressCloseEvents(for: 0.4)
         let start = Date()
         // Open with 0x31 (type 7), then pin with 0x51 (type 9: no auto-dismiss, forwards F5 01 taps).
-        await sendTextPage(index: 0, status: .openTapSurface)
+        guard await sendTextPage(index: 0, status: .openTapSurface) else { return false }
         try? await Task.sleep(for: .milliseconds(80))
-        await sendTextPage(index: 0, status: .pinTapSurface)
+        guard revision == token, await sendTextPage(index: 0, status: .pinTapSurface),
+              revision == token else { return false }
         let elapsed = Int(Date().timeIntervalSince(start) * 1000)
         lastTransferDurationMs = elapsed
         session.logStore.recordBenchmark(
@@ -546,6 +658,7 @@ final class G1DisplayController {
 
     @discardableResult
     func showLiveStreamSample(_ text: String) async -> Bool {
+        guard canStartLab else { return false }
         cancelActiveTasks()
         guard session.connectionState.isConnected else {
             lastStatusMessage = "Not connected"
@@ -579,8 +692,7 @@ final class G1DisplayController {
                 let wrapped = Self.wrapTail(displayed.joined(separator: " "), width: 42, maxLines: 3)
                 let marker = G1PacketCodec.liveStreamText(seq: self.session.nextSeq(), line: 1, text: "")
                 let body = G1PacketCodec.liveStreamText(seq: self.session.nextSeq(), line: 2, text: wrapped)
-                _ = await self.session.commandQueue.send(marker, to: .both, waitForAck: false)
-                _ = await self.session.commandQueue.send(body, to: .both, waitForAck: false)
+                guard await self.session.commandQueue.sendDisplayPackets([marker, body]) else { break }
                 try? await Task.sleep(for: .milliseconds(220))
             }
 
@@ -594,31 +706,38 @@ final class G1DisplayController {
     // MARK: - Clear (`0x18`)
 
     func clear() async {
+        if let glance, glance.isOpen {
+            await glance.handle(.dismiss)
+            return
+        }
+        await clearSurface()
+    }
+
+    private func clearSurface() async {
+        guard !clearing else { return }
+        clearing = true
+        defer { clearing = false }
         cancelActiveTasks()
         let wasHybrid = activeSurface == .hybridCard
         let wasStream = activeSurface == .liveStream
 
         suppressCloseEvents(for: 0.4)
-        if session.connectionState.isConnected {
+        if session.leftReady || session.rightReady {
+            // One arm may have disconnected before the wear-loss callback.
+            let target: G1Target = session.leftReady && session.rightReady ? .both : (session.leftReady ? .left : .right)
+            var packets: [Data] = []
             if wasHybrid {
-                _ = await session.commandQueue.send(
-                    G1PacketCodec.navigationEnd(seq: session.nextSeq()),
-                    to: .both,
-                    waitForAck: false
-                )
+                packets.append(G1PacketCodec.navigationEnd(seq: session.nextSeq()))
             }
             if wasStream {
-                _ = await session.commandQueue.send(
-                    G1PacketCodec.liveStreamStop(seq: session.nextSeq()),
-                    to: .both,
-                    waitForAck: false
-                )
+                packets.append(G1PacketCodec.liveStreamStop(seq: session.nextSeq()))
             }
-            await session.exitDisplay()
+            packets.append(G1PacketCodec.exitDisplay())
             // Restore auto-brightness if enabled, since task 0x10 forces auto=0.
             if session.autoBrightness {
-                await session.pushBrightness(level: 0, auto: true)
+                packets.append(G1PacketCodec.setBrightness(level: 0, auto: true))
             }
+            await session.commandQueue.sendCleanup(packets, to: target)
         }
         activeSurface = .idle
         pagedTexts = []
@@ -628,8 +747,8 @@ final class G1DisplayController {
 
     // MARK: - Private
 
-    private func sendTextPage(index: Int, status: G1TextScreenStatus) async {
-        guard pagedTexts.indices.contains(index) else { return }
+    private func sendTextPage(index: Int, status: G1TextScreenStatus) async -> Bool {
+        guard pagedTexts.indices.contains(index), !clearing else { return false }
         let maxWriteLen = session.transport.maxWriteLength(for: .both)
         let packets = G1PacketCodec.textSetPackets(
             text: pagedTexts[index],
@@ -639,12 +758,12 @@ final class G1DisplayController {
             maxPage: UInt8(pagedTexts.count),
             maxWriteLength: maxWriteLen
         )
-        for packet in packets {
-            _ = await session.commandQueue.send(packet, to: .both, waitForAck: false)
-        }
+        return await session.commandQueue.sendDisplayPackets(packets)
     }
 
     private func handleEvent(_ event: G1Event) {
+        glance?.receive(event, dashboardSuppressed: session.readbacks.headUpMode == G1HeadUpMode.none)
+        if activeSurface == .glance { return }
         switch event {
         case .singleTap(let arm):
             guard case .pagedText = activeSurface, !pagedTexts.isEmpty else { return }
@@ -654,11 +773,15 @@ final class G1DisplayController {
             guard nextIndex != currentPageIndex else { return }
             currentPageIndex = nextIndex
             activeSurface = .pagedText(page: nextIndex + 1, total: pagedTexts.count)
-            Task { await sendTextPage(index: nextIndex, status: .pinTapSurface) }
+            let token = revision
+            Task {
+                guard token == revision else { return }
+                _ = await sendTextPage(index: nextIndex, status: .pinTapSurface)
+            }
 
         case .close:
             guard Date() > suppressCloseUntil else { return }
-            if activeSurface != .idle {
+            if activeSurface != .idle || isBusy {
                 cancelActiveTasks()
                 activeSurface = .idle
                 pagedTexts = []
@@ -674,6 +797,8 @@ final class G1DisplayController {
     }
 
     private func cancelActiveTasks() {
+        revision &+= 1
+        uploadTask?.cancel()
         streamTask?.cancel()
         streamTask = nil
         autoDismissTask?.cancel()
@@ -685,6 +810,7 @@ final class G1DisplayController {
         autoDismissTask = Task { [weak self] in
             try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
+            self?.autoDismissTask = nil
             await self?.clear()
         }
     }

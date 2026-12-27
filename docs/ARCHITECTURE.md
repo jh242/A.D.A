@@ -4,11 +4,24 @@ A.D.A (**Autonomous Displayed Agent**) turns **Even Realities G1** smart glasses
 
 The Xcode project, target, and scheme stay `COGOS` (`com.jackhu.cogos`; Watch companion `com.jackhu.cogos.watchkitapp`). The user-facing display name is `A.D.A`.
 
+## Implemented foundation vs. roadmap
+
+The iPhone owns a single `GlanceSession`. `ContextSources` provides on-demand cards. There is no gateway, voice loop, geofencing or continuous location source. Sections 1–5 below describe the intended product, not timing guarantees or deployed services.
+
+- **On-demand deck.** Opening an idle, worn session requests a snapshot with a four-second wait budget. Nearby or pinned WTFT subway arrivals, the next EventKit event and current WeatherKit conditions are opt-in. Time, date and passive G1 battery readings are always available. `ContextBoard` supplies the same title and up to three rows for text and bitmap. Refreshing a phone preview does not light the glasses. Closing a session discards its snapshot and cancels outstanding source preparation.
+- **Publish vs. interrupt.** Future producers call `publish(GlanceCard)` with a stable ID, short text pages (≤480 UTF-8 bytes each) and an absolute expiration. Updates replace the deck entry in place, never the page being read. `offer` additionally requests an interruption. Ambient cards never interrupt; contextual cards require idle and normal power; urgent cards can preempt nonurgent cards. Silent or unknown mode suppresses unsolicited cards. The user can still explicitly browse all fresh entries. Suppressed cards are not replayed later as alerts.
+- **One interaction state.** `GlanceCommand` admits only show, next, previous and dismiss. The Surfaces lab, Watch, G1 and optional headphone motion navigate the same in-memory selection. `ShowGlanceIntent` opens the deck. No gesture authorizes a sensitive operation. Watch controls require the frontmost Watch app and a reachable iPhone; commands aren't queued offline.
+- **Presentation.** Only a worn, connected pair with an available display can present. Glances default to `0x4E 0x31` and await the master’s final redraw ACK. The optional monochrome board uses the parallel `0x15/0x20/0x16` transfer with a finite iOS background task for upload and exit. Only native text has a confirmed firmware timeout. Duplicate selections don't extend the deadline. Exit after 10 seconds or earlier at source expiry; use text, 5 seconds, no contextual interruptions and no gesture startup under Low Power Mode, serious thermal state or either arm ≤15%. Stereo, pinned-text and streaming probes remain lab-only.
+- **Transactions.** Whole native updates and BMP uploads take FIFO turns, preserving per-eye concurrency within a BMP transfer. Echoed sequence/subcommand or CRC fields distinguish late replies where supported. Dismiss cancels outstanding work, drains issued writes and sends exit to available arms. No periodic BLE refresh.
+- **Background limits.** [Motion callbacks](https://developer.apple.com/documentation/coremotion/cmmotionactivitymanager/startactivityupdates(to:withhandler:)) stop during suspension, [background pushes](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app) are best effort and [Watch shortcuts](https://developer.apple.com/documentation/swiftui/view/handgestureshortcut(_:isenabled:)) are scene-scoped. Treat each wake as an opportunity to revalidate freshness. Do not rely on exact scheduled BLE delivery or continuous background motion.
+
+See [live card setup and hardware exercise](../COGOS/README.md#live-cards).
+
 ---
 
 ## 1. Core Design Principles (Solving the 4 Pain Points)
 
-1. **Zero Hand-to-Temple Required:** Every workflow can be triggered, scrolled, approved, or dismissed from wrist (**Apple Watch**), fingertip (**Pebble Index-01**), head reflex (**AirPods Pro** nod/shake), or pocket-free `AppIntent`, while gracefully degrading when carrying **only G1 + iPhone**.
+1. **Zero Hand-to-Temple Required:** Trigger, navigate or dismiss without touching the glasses. Keep sensitive authorization separate from navigation.
 2. **Custom 2D & Stereoscopic 3D Visuals Beyond Stock Templates:** A two-speed `DisplayCompositor` pairs `<80 ms` native text surfaces (`0x4E`, `0x52`, `0x0A`) with anti-glare **576×136 1-bpp BMP cards** (`0x15/0x20/0x16`)—including **hardware ESB frame-locked per-eye stereoscopic 3D** (`leftBMP != rightBMP` streamed concurrently over `_L_` and `_R_`) for subtle multi-plane `z`-depth HUD hierarchy and off-axis 3D spatial navigation/compass widgets.
 3. **Near-Zero Idle Battery Drain (Phone + Glasses):**
    - `[0x2C, 0x02]` on connect (`phone_is_ios = 1`) disables G1's 30 s idle disconnect without keepalive timers.
@@ -27,14 +40,14 @@ Each device owns one unambiguous job:
 | Device | Role | Owns | Never Does |
 |---|---|---|---|
 | **Even G1 (v1.66)** | **Eyes** *(silent HUD)* | 576×136 visual output + passive wear/head-up events (`F5 06/07/08`, `F5 02/03`) | Primary mic; mandatory temple touching |
-| **Apple Watch Series** | **Hands & Haptics** | **Taptic Engine** feedback, **Digital Crown** card/page scroll, **Double Tap** approve/dismiss, Complication/Smart Stack launch, Watch mic | Long-form reading on wrist |
-| **AirPods Pro** | **Voice & Reflexes** | Primary voice mic when in-ear, subtle earcons, **on-demand Nod (approve/next) & Shake (dismiss)** *only* while a card is active | Idle IMU polling; hijacking Music/Podcast stem controls |
+| **Apple Watch Series** | **Hands & Haptics** | Taptic feedback, Digital Crown navigation, Double Tap next, explicit dismiss | Long-form reading on wrist |
+| **AirPods Pro** | **Voice & Reflexes** | On-demand nod (next) and shake (dismiss) while a card is active; future intentional voice turns | Idle IMU polling; hijacking Music/Podcast stem controls |
 | **Pebble Index-01** *(incoming)* | **Fingertip PTT** | Eyes-free, wrist-free push-to-talk feeding `InputBus` | Special-case display/backend logic |
 | **iPhone** *(in pocket)* | **Local Brain & Router** | BLE transport, Posture Engine, On-Device Context Deck, Display Compositor, single HTTPS/APNs link to VPS | 24/7 GPS polling; background timers; mandatory Tailscale on 5G |
 
 ### Graceful Degradation Matrix
 
-| Active Kit | Start an Active Turn | Mic Priority | Scroll / Approve / Dismiss | Feedback |
+| Active Kit | Start an Active Turn | Mic Priority | Scroll / Dismiss | Feedback |
 |---|---|---|---|---|
 | **Full kit** *(Ring + Watch + AirPods + G1 + iPhone)* | Pebble ring press · Watch | Ring → AirPods | AirPods Nod/Shake · Watch Crown / Double Tap | Watch Taptic + AirPods earcon |
 | **Watch + AirPods + G1 + iPhone** | Watch Complication / Smart Stack · Action Button / Siri `AppIntent` | AirPods → Watch | AirPods Nod/Shake · Watch Crown / Double Tap | Watch Taptic + AirPods earcon |
@@ -81,7 +94,7 @@ A.D.A splits intelligence cleanly by physics—**spatial/instant context stays o
 │                     ┌────────────────────────────────────────────────────────┐                   │
 │                     │ DisplayCompositor & Arbitrator                         │                   │
 │                     │ • Fast (<80 ms): 0x4E toast/pages · 0x52 · 0x0A        │                   │
-│                     │ • Rich (~1 s): 576×136 1-bpp SwiftUI BMP (0x15/20/16)  │                   │
+│                     │ • Rich: 576×136 inset in 640×200 BMP (0x15/20/16)      │                   │
 │                     │ • Wear-gated · hash-deduped · TTL auto-clear           │                   │
 │                     └────────────────────────────┬───────────────────────────┘                   │
 └──────────────────────────────────────────────────┼───────────────────────────────────────────────┘
@@ -111,8 +124,8 @@ Head-up angle is **never** varied dynamically—muscle memory stays 100% predict
 Rebuilds the favorite local cards without continuous GPS or 5 s timers:
 1. **NYC Subway Arrival Board (`WTFTClient` + `CLMonitor`):**
    - On significant location shifts (exiting an outer ~600 m neighborhood fence), fetches the nearest ~10 NYC subway stations once and registers **200 m hardware geofences** (`CLMonitor.CircularGeographicCondition`, handled by iOS Wi-Fi/cell/motion silicon).
-   - Entering a 200 m station fence (while `wearState == .worn`) wakes A.D.A, fetches live `WTFTClient` northbound `↑` / southbound `↓` arrivals + `CommuteSource` (`MKDirections` `.transit`, ≤1 transfer), and renders an **MTA Countdown Card** (`[E]` `[C]` `[1]` inverted badges + transfer line). Refreshes 1×/min **only** while inside the 200 m zone and worn; 0% activity everywhere else.
-2. **Calendar Next-Up (`EventKit`):** Driven solely by `EKEventStoreChanged` + scheduled `T-10m` / `T-5m` wakes.
+   - Use a station event or request to refresh arrivals for both directions, independently of any recommendation. [MapKit transit](https://developer.apple.com/documentation/mapkit/mkdirectionstransporttype/transit) provides ETA only, not transfer itineraries.
+2. **Calendar Next-Up (`EventKit`):** Reconcile on calendar changes and app wakes; use system notifications for time-based alerts, not assumed exact app wakes.
 3. **Weather & Status (`WeatherKit`):** Refreshed lazily on neighborhood shift or >30 min stale on glance.
 4. **Quick Reminders & Local Timers:** Instant local creation/display via free on-device iOS 26 `Speech` + `FoundationModels` intent router (`<150 ms`, offline).
 
@@ -120,8 +133,8 @@ Rebuilds the favorite local cards without continuous GPS or 5 s timers:
 
 - **Priority Lanes:** `Critical (confirm / timer) > ActiveTurn > ContextualCard > Idle`.
 - **Optical & Battery Rule:** All 576×136 1-bpp BMP cards target **<15–20% lit pixels** (sharp green legibility, minimal waveguide bloom, low JBD013VGA micro-LED current).
-- **Per-Eye Stereoscopic `z`-Depth Hierarchy (`G1StereoRenderer`, Zero Extra Latency):**
-  - Stock v1.66 validates `0x16` (`LAST_FILE_CRC`) independently per arm (`ble_proto.c:2867`) and frame-locks both JBD013VGA panels via ESB (`dash_buf->type` `0x0c` + `0x0d` → `0x0e` in `ui_even_ai.c:185`). Streaming `leftBMP` and `rightBMP` in parallel (`async let`) across both BLE links adds **0 ms** over a mono frame.
+- **Per-Eye Stereoscopic `z`-Depth Hierarchy (`G1StereoRenderer`):**
+  - Stock v1.66 validates `0x16` independently per arm. Parallel BLE uploads overlap; 90 chunks × 14 ms + 250 ms settle already budgets 1.51 seconds before encoding and ACKs. Reserve these for graphics that justify it.
   - **3 Semantic Depth Planes (`ui_raster_height.c` waveguide sign convention: `+d` = Left `+d`, Right `-d`):**
     - `Far (-2…-4 px)`: recessed ambient chrome, corner brackets, and divider rules so the eyes look effortlessly *through* secondary structure.
     - `Mid (0 px)`: primary readable text anchored at the user's calibrated focal plane (**MTA Subway Board**, meeting details, Grok replies).
@@ -129,7 +142,7 @@ Rebuilds the favorite local cards without continuous GPS or 5 s timers:
 - **4 Reusable BMP Templates (Mono or Stereo `z`-Layered):**
   1. `BannerCard` — icon + headline + 1-line subhead (Meeting T-5m, Quick Reminder saved, Agent toast).
   2. `SplitHUDCard` — left hero metric/clock/station + recessed divider + right 2–3 structured rows + optional popped foreground alert pill (**MTA Subway Board**, Custom HUD, Weather).
-  3. `ConfirmCard` — bold prompt + detail + popped `[NOD / 2x-TAP: APPROVE] · [SHAKE: REJECT]` foreground pill (`glasses_confirm`).
+  3. `ConfirmCard` — prompt and detail directing the user to review on a trusted device. Dismissing the card never authorizes the request.
   4. `DetailCard` / `SpatialNavCard` — title + 3-row body/checklist or off-axis 3D perspective turn chevron + `1/N` indicator for Watch Digital Crown scrolling.
 
 ### 4.4 Hardened Hostinger VPS Gateway (`ada-gateway`) & \$0-API Grok Bot Loop
@@ -140,7 +153,7 @@ Single server boundary for iOS (`https://ada.<vps-domain>`), zero extra per-toke
    - **Zero open public VPS ports:** Expose public HTTPS exclusively through an outbound **Cloudflare Tunnel (`cloudflared`)** (`ufw` blocks public inbound; SSH/admin over `tailscale0` only).
    - **Interface & token separation:** MacBook agents (Antigravity, Claude Code, Codex) and your home Raspberry Pi connect over **`tailscale0` (`100.x.y.z`)**; xAI Grok Bot gets a dedicated, least-privilege `Bearer` token scoped strictly to the Glasses MCP tools.
    - **Push-only APNs `.p8` key on VPS:** Never store the Admin App Store Connect key on the VPS—use a dedicated APNs-only `.p8` key. Keep `com.jackhu.cogos` **off** G1's `0x04` ANCS allowlist (`whitelist.c:117-132`) so APNs wakes A.D.A without triggering a duplicate stock popup.
-   - **Hardware-signed approvals (iPhone Secure Enclave P-256):** iPhone generates a `SecureEnclave.P256.Signing.PrivateKey` and registers the public key on the VPS. Every `glasses_confirm` decision (`Nod` / `Double Tap` / `Shake`) is cryptographically signed in hardware on your iPhone—protecting sensitive VPS/Grok Bot actions against prompt injection or token leaks.
+   - **Approvals:** Require explicit review of the exact operation in a separate trusted iPhone or Watch UI. A hardware signature alone cannot establish intent. Timeout or loss of connectivity must fail closed.
 2. **Universal MCP + REST Tools Exposed by `ada-gateway`:**
    - `glasses_push_card(template, title, lines, priority, ttl_sec)`
    - `glasses_confirm(question, detail, timeout_sec) -> { approved, via, signature_verified }` *(blocks up to `timeout_sec` until iPhone posts signed decision)*
@@ -171,10 +184,8 @@ Single server boundary for iOS (`https://ada.<vps-domain>`), zero extra per-toke
 - Build `ada-gateway` service (Streamable HTTP MCP + REST `/v1/*` + direct HTTP/2 APNs sender + Secure Enclave P-256 signature verification + Grok Bot Webhook forwarder), deployed behind `cloudflared` + `tailscale0`.
 - Add APNs registration, Secure Enclave keypair signing, background `didReceiveRemoteNotification` card rendering, and `/v1/turn` client in A.D.A.
 
-### Phase 4 — Hands-Free Input Bus: Apple Watch Series + AirPods Pro + AppIntents
-- Build `InputBus` + on-device STT / `FoundationModels` local reflex router + `"Ask A.D.A"` `AppIntent`.
-- Build **`COGOSWatch`** (`com.jackhu.cogos.watchkitapp`): Complication/Smart Stack launch, **Double Tap** approve/dismiss, **Digital Crown** deck/page scroll, Watch mic, Taptic feedback, and `WCSession` background wake.
-- Build `AirPodsInputSource`: Bluetooth mic routing, subtle earcons, and **on-demand `CMHeadphoneMotionManager`** nod (approve/next) & shake (dismiss) active strictly while a card is displayed.
+### Phase 4 — Additional hands-free inputs
+- Basic Watch, headphone motion and App Intent controls moved into the shared foundation above. Future work includes intentional voice input, earcons, Complication/Smart Stack launch and offline intent routing.
 
 ### Phase 5 — Pebble Index-01 Ring Adapter
 - Drop in `PebbleIndexInputSource` behind `InputBus` once hardware arrives.

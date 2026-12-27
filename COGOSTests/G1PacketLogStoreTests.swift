@@ -3,6 +3,16 @@ import XCTest
 
 @MainActor
 final class G1PacketLogStoreTests: XCTestCase {
+    func testTextAndBitmapPayloadsAreNotRetainedInShareableLogs() {
+        let store = G1PacketLogStore()
+        let packet = G1PacketCodec.textSetPackets(text: "Private", seq: 1, status: .openTapSurface)[0]
+        for data in [packet, Data([0x15, 0x00, 0xAA, 0xBB])] {
+            store.append(.init(timestamp: Date(), direction: .tx, arm: .left, data: data, summary: "Private"))
+        }
+        XCTAssertEqual(store.entries.map(\.data), [Data(packet.prefix(9)), Data([0x15, 0x00])])
+        XCTAssertFalse(store.entries.contains { $0.summary.contains("Private") })
+    }
+
     func testCoalescesIdenticalConsecutiveBatteryEchoesPerArmAndCase() {
         let store = G1PacketLogStore()
 
