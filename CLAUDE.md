@@ -6,7 +6,7 @@ This file describes the clean-slate **A.D.A** codebase for Claude Code. It mirro
 
 A.D.A is an **iOS 26+ Swift / SwiftUI** companion app for **Even Realities G1** smart glasses running **stock firmware v1.66**. The Xcode project, target, and scheme stay `COGOS` (`com.jackhu.cogos`). The user-facing name is `A.D.A`.
 
-Legacy AI backends, SwiftAgent, SwiftMail, Glance providers, LC3 audio decoding, and continuous GPS have been removed in favor of a zero-polling BLE comms layer, a custom 576×136 display engine, and a bare debug harness.
+Legacy AI backends, SwiftAgent, SwiftMail, Glance providers, LC3 audio decoding, and continuous GPS have been removed in favor of a zero-polling BLE comms layer, a custom 576×136 display engine, and a dedicated Lab page for hardware tools.
 
 ## Key Docs
 

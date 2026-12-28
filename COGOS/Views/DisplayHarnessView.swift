@@ -49,7 +49,6 @@ struct DisplayHarnessView: View {
             nativeSurfacesSection
             statusSection
         }
-        .navigationTitle("2D Surfaces Lab")
     }
 
     private var interactionSection: some View {
@@ -84,7 +83,7 @@ struct DisplayHarnessView: View {
         } header: {
             Text("Shared interaction lab")
         } footer: {
-            Text("Samples stay in memory for 10 minutes. Wear G1 and choose Suppress under Protocol for head-up. Nod for next, shake to close. Compatible headphones and motion access required. Cards close automatically.")
+            Text("Samples stay in memory for 10 minutes. Wear G1 and suppress the stock dashboard on Glasses or the Protocol pane for head-up. Nod for next, shake to close. Compatible headphones and motion access required. Cards close automatically.")
         }
     }
 

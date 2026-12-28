@@ -1,6 +1,6 @@
 # A.D.A — Autonomous Displayed Agent
 
-A.D.A turns [Even Realities G1](https://www.evenrealities.com/g1) smart glasses running stock v1.66 firmware into an on-demand personal display. The iPhone app combines a live card deck with a BLE and display lab.
+A.D.A turns [Even Realities G1](https://www.evenrealities.com/g1) smart glasses running stock v1.66 firmware into an on-demand personal display. The iPhone app is a live card deck and glasses companion. Hardware lab tools live on one dedicated Lab page.
 
 ## What it does
 

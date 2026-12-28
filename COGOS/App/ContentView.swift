@@ -11,31 +11,10 @@ struct ContentView: View {
             }
 
             NavigationStack {
-                ConnectView()
+                GlassesView()
             }
             .tabItem {
-                Label("Protocol", systemImage: "eyeglasses")
-            }
-
-            NavigationStack {
-                StereoLabView()
-            }
-            .tabItem {
-                Label("Stereo 3D", systemImage: "view.3d")
-            }
-
-            NavigationStack {
-                DisplayHarnessView()
-            }
-            .tabItem {
-                Label("Surfaces", systemImage: "rectangle.on.rectangle")
-            }
-
-            NavigationStack {
-                PacketLogsView()
-            }
-            .tabItem {
-                Label("Logs", systemImage: "waveform.path.ecg.text.clipboard")
+                Label("Glasses", systemImage: "eyeglasses")
             }
         }
     }

@@ -124,7 +124,7 @@ final class GlanceSession {
         await reconcileDeadline()
         guard loading == nil else { return Result(success: false, message: "Loading cards") }
         if command == .show, !isOpen, let loadContext {
-            guard display.canShowGlance else { return fail("Wear connected glasses and clear lab surfaces") }
+            guard display.canShowGlance else { return fail("Wear connected glasses and clear the display") }
             status = "Loading cards"
             let task = Task { await loadContext() }
             loading = task
@@ -160,7 +160,7 @@ final class GlanceSession {
 
     private func present(_ target: Selection) async -> Result {
         guard !closing, loading == nil, writing == nil else { return Result(success: false, message: "Busy") }
-        guard display.canShowGlance else { return fail("Wear connected glasses and clear lab surfaces") }
+        guard display.canShowGlance else { return fail("Wear connected glasses and clear the display") }
         if selection?.card.id == target.card.id, selection?.index == target.index, selection?.text == target.text {
             return Result(success: true, message: status)
         }
