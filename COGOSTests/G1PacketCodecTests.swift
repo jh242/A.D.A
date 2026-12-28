@@ -223,6 +223,23 @@ final class G1PacketCodecTests: XCTestCase {
         XCTAssertEqual(fields, ["10 min", "1 km", "Main St", "50 m", "4 km/h"])
     }
 
+    func testGlanceDefaultTextStatusIsFullWidthPlainText() {
+        XCTAssertEqual(G1TextScreenStatus.glanceDefault, .fullWidth)
+        XCTAssertEqual(G1TextScreenStatus.glanceDefault.rawValue, 0x71)
+        XCTAssertEqual(G1TextScreenStatus.openTapSurface.rawValue & 0xF0, 0x30)
+
+        let packets = G1PacketCodec.textSetPackets(
+            text: "Time  7:33 PM",
+            seq: 0x06,
+            status: .glanceDefault
+        )
+        XCTAssertEqual(packets.count, 1)
+        XCTAssertEqual(packets[0][0], 0x4E)
+        XCTAssertEqual(packets[0][4], 0x71)
+        XCTAssertEqual(packets[0][4] & 0xF0, 0x70)
+        XCTAssertFalse([0x31, 0x41, 0x51, 0x61].contains(packets[0][4]))
+    }
+
     func testTextSetPacketsEnforces480ByteCapAndRespectsIOSMTUCap() {
         // 300 two-byte scalars = 600 UTF-8 bytes; must truncate to <= 480 (240 scalars).
         let longText = String(repeating: "é", count: 300)

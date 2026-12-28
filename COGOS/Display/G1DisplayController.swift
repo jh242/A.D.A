@@ -77,8 +77,8 @@ final class G1DisplayController: GlanceDisplay {
         autoDismissTask?.cancel()
     }
 
-    // The lab never gets preempted by a glance. 0x31 has its own 16-second
-    // firmware timeout in case iOS suspends before our earlier explicit exit.
+    // The lab never gets preempted by a glance. Default cards use 0x71 plain
+    // text; the session still exits after 10 seconds or earlier at source expiry.
     var canShowGlance: Bool {
         session.connectionState.isConnected && session.wearState == .worn
             && !isBusy && !clearing && (activeSurface == .idle || activeSurface == .glance)
@@ -112,7 +112,7 @@ final class G1DisplayController: GlanceDisplay {
             return report.succeeded && canShowGlance
         }
         let packets = G1PacketCodec.textSetPackets(text: text, seq: session.nextSeq(),
-                                                  status: .openTapSurface, maxWriteLength: maxWrite)
+                                                  status: .glanceDefault, maxWriteLength: maxWrite)
         let sent = await session.commandQueue.sendDisplayPackets(packets, confirmTextRedraw: true)
         return sent && canShowGlance
     }
@@ -626,7 +626,7 @@ final class G1DisplayController: GlanceDisplay {
 
         suppressCloseEvents(for: 0.4)
         let start = Date()
-        // Open with 0x31 (type 7), then pin with 0x51 (type 9: no auto-dismiss, forwards F5 01 taps).
+        // Lab-only Even AI tap surface: open with 0x31 (type 7), then pin with 0x51 (type 9).
         guard await sendTextPage(index: 0, status: .openTapSurface) else { return false }
         try? await Task.sleep(for: .milliseconds(80))
         guard revision == token, await sendTextPage(index: 0, status: .pinTapSurface),
