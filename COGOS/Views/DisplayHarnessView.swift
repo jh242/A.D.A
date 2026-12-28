@@ -8,8 +8,8 @@ struct DisplayHarnessView: View {
     @State private var invertBMP = false
     @State private var frameMode: G1BMPFrameMode = .fullPanel640x200
     @State private var panelOriginY: Int = G1CanvasRenderer.defaultSafeOriginY
-    @State private var interChunkDelayMs: Int = 14
-    @State private var postFinishDelayMs: Int = 250
+    @State private var interChunkDelayMs = Int(G1BMPTransferPolicy.standard.paces[0].chunkIntervalMs)
+    @State private var postFinishDelayMs = Int(G1BMPTransferPolicy.standard.paces[0].settleMs)
     @State private var customStatusDetail = "Zero-polling v1.66 stack ready."
     @State private var navX: Int = 200
     @State private var navY: Int = 18
@@ -134,6 +134,10 @@ struct DisplayHarnessView: View {
         }
     }
 
+    private var uploadPolicy: G1BMPTransferPolicy {
+        .starting(at: G1BMPPace(chunkIntervalMs: UInt64(interChunkDelayMs), settleMs: UInt64(postFinishDelayMs)))
+    }
+
     private var bmpSection: some View {
         Section("Custom 1-bpp BMP (0x15 / 0x20 / 0x16)") {
             TextField("HUD card message", text: $customStatusDetail)
@@ -153,8 +157,7 @@ struct DisplayHarnessView: View {
                 Task {
                     await display.showFullPanelRuler(
                         invert: invertBMP,
-                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
-                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                        policy: uploadPolicy
                     )
                 }
             } label: {
@@ -171,8 +174,7 @@ struct DisplayHarnessView: View {
                         invert: invertBMP,
                         frameMode: frameMode,
                         originY: panelOriginY,
-                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
-                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                        policy: uploadPolicy
                     )
                 }
             } label: {
@@ -189,8 +191,7 @@ struct DisplayHarnessView: View {
                         invert: invertBMP,
                         frameMode: frameMode,
                         originY: panelOriginY,
-                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
-                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                        policy: uploadPolicy
                     )
                 }
             } label: {
@@ -205,8 +206,7 @@ struct DisplayHarnessView: View {
                         invert: invertBMP,
                         frameMode: frameMode,
                         originY: panelOriginY,
-                        interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
-                        postFinishDelayMs: UInt64(max(0, postFinishDelayMs))
+                        policy: uploadPolicy
                     )
                 }
             } label: {

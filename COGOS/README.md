@@ -33,7 +33,7 @@ Use Xcode with both iOS and watchOS 26+ SDKs. The iPhone target embeds the `COGO
 
 1. Wear a connected G1 and clear other lab surfaces. Open **Lab**, choose **Surfaces**, and load the two samples in Shared interaction lab. Nothing is sent until requested. Samples expire after 10 minutes or on process exit.
 2. Press **Show**, run the **Show glance** Shortcut, or use **Show cards** on the Watch. For optional head-up activation, set **When I look up** to **Cards** on Home. This disables the stock dashboard and turns on the app trigger. Restore the previous firmware mode after testing.
-3. Switch between phone controls, G1 taps, and the Watch app's buttons, Digital Crown or supported Double Tap shortcut. Confirm the same page advances. Leave the Watch app in front for those controls.
+3. Switch between phone controls and the Watch app's buttons, Digital Crown or supported Double Tap shortcut. Confirm the same page advances. Leave the Watch app in front for those controls. Default cards use `0x4E 0x71`, so G1 single taps stay firmware-local; double-tap still closes. The Surfaces tap-paged text probe (`0x31`→`0x51`) is the Even AI layout that forwards `F5 01`.
 4. Optionally enable **Headphone gestures** before opening a card. With motion permission and compatible headphones, nod and return to neutral for next, or shake to dismiss. No microphone is opened. Verify motion availability with the phone locked separately.
 5. Lower your head, remove the glasses, dismiss, or wait for expiry. Verify both lenses clear. For the separate BMP lab, try clearing mid-upload and verify no stale bitmap appears. Clear both waveguides after every hardware test.
 

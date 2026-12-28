@@ -17,8 +17,8 @@ struct StereoLabView: View {
     @State private var yawDegrees: Double = 28
     @State private var pitchDegrees: Double = 16
     @State private var uploadStrategy: G1StereoUploadStrategy = .parallel
-    @State private var interChunkDelayMs: Int = 14
-    @State private var postFinishDelayMs: Int = 250
+    @State private var interChunkDelayMs = Int(G1BMPTransferPolicy.standard.paces[0].chunkIntervalMs)
+    @State private var postFinishDelayMs = Int(G1BMPTransferPolicy.standard.paces[0].settleMs)
     @State private var invertBMP = false
     @State private var autoSendOnAdjust = false
     @State private var copiedReportFeedback = false
@@ -209,6 +209,10 @@ struct StereoLabView: View {
         }
     }
 
+    private var uploadPolicy: G1BMPTransferPolicy {
+        .starting(at: G1BMPPace(chunkIntervalMs: UInt64(interChunkDelayMs), settleMs: UInt64(postFinishDelayMs)))
+    }
+
     private var transportProtocolSection: some View {
         Section {
             Picker("Upload Strategy", selection: $uploadStrategy) {
@@ -222,7 +226,7 @@ struct StereoLabView: View {
         } header: {
             Text("BLE Protocol & ESB Barrier Lab")
         } footer: {
-            Text("14 ms BLE-rate pacing prevents file_msgq (depth 30) eviction during 4 KB NOR flash erases. 0x20 ACKs before flash commits LAST_FILE_CRC; ~250 ms settle lets 0x16 validate cleanly.")
+            Text("Settle is the wait between 0x20 and 0x16. Uploads that fail are resent at slower standard paces. Turn firmware debug logs off first: they make uploads fail.")
         }
     }
 
@@ -335,8 +339,7 @@ struct StereoLabView: View {
                 yawDegrees: yawDegrees,
                 pitchDegrees: pitchDegrees,
                 strategy: uploadStrategy,
-                interChunkDelayMs: UInt64(max(0, interChunkDelayMs)),
-                postFinishDelayMs: UInt64(max(0, postFinishDelayMs)),
+                policy: uploadPolicy,
                 invert: invertBMP
             )
         }

@@ -21,6 +21,14 @@ final class G1DisplayController: GlanceDisplay {
         case pagedText(page: Int, total: Int)
         case liveStream
 
+        /// Whether the firmware draws this surface with its Even AI screen (task `0x10`).
+        var usesEvenAIScreen: Bool {
+            switch self {
+            case .glance, .customBMP, .stereoBMP, .pagedText: true
+            case .idle, .hybridCard, .liveStream: false
+            }
+        }
+
         var label: String {
             switch self {
             case .idle: "Idle"
@@ -77,8 +85,8 @@ final class G1DisplayController: GlanceDisplay {
         autoDismissTask?.cancel()
     }
 
-    // The lab never gets preempted by a glance. 0x31 has its own 16-second
-    // firmware timeout in case iOS suspends before our earlier explicit exit.
+    // The lab never gets preempted by a glance. Default cards use 0x71 plain
+    // text; the session still exits after 10 seconds or earlier at source expiry.
     var canShowGlance: Bool {
         session.connectionState.isConnected && session.wearState == .worn
             && !isBusy && !clearing && (activeSurface == .idle || activeSurface == .glance)
@@ -107,12 +115,11 @@ final class G1DisplayController: GlanceDisplay {
             }.value
             guard canShowGlance, !Task.isCancelled else { return false }
             let report = await upload(left: sequence, right: sequence, strategy: .parallel,
-                                      interChunkDelayMs: 14, postFinishDelayMs: 250,
                                       encodeMs: Int(Date().timeIntervalSince(start) * 1000))
             return report.succeeded && canShowGlance
         }
         let packets = G1PacketCodec.textSetPackets(text: text, seq: session.nextSeq(),
-                                                  status: .openTapSurface, maxWriteLength: maxWrite)
+                                                  status: .glanceDefault, maxWriteLength: maxWrite)
         let sent = await session.commandQueue.sendDisplayPackets(packets, confirmTextRedraw: true)
         return sent && canShowGlance
     }
@@ -147,12 +154,11 @@ final class G1DisplayController: GlanceDisplay {
 
     private func upload(
         left: G1PacketCodec.BMPUploadSequence, right: G1PacketCodec.BMPUploadSequence,
-        strategy: G1StereoUploadStrategy, interChunkDelayMs: UInt64, postFinishDelayMs: UInt64, encodeMs: Int
+        strategy: G1StereoUploadStrategy, policy: G1BMPTransferPolicy = .standard, encodeMs: Int
     ) async -> G1StereoUploadReport {
         let task = Task {
             await session.commandQueue.sendStereoBMP(
-                left: left, right: right, strategy: strategy, interChunkDelayMs: interChunkDelayMs,
-                postFinishDelayMs: postFinishDelayMs, encodeMs: encodeMs
+                left: left, right: right, strategy: strategy, policy: policy, encodeMs: encodeMs
             )
         }
         uploadTask = task
@@ -169,8 +175,7 @@ final class G1DisplayController: GlanceDisplay {
         frameMode: G1BMPFrameMode = .fullPanel640x200,
         originX: Int = G1CanvasRenderer.defaultSafeOriginX,
         originY: Int = G1CanvasRenderer.defaultSafeOriginY,
-        interChunkDelayMs: UInt64 = 14,
-        postFinishDelayMs: UInt64 = 250,
+        policy: G1BMPTransferPolicy = .standard,
         autoDismissAfter: Duration? = nil
     ) async -> Bool {
         guard canStartLab else { return false }
@@ -240,8 +245,7 @@ final class G1DisplayController: GlanceDisplay {
             left: seq,
             right: seq,
             strategy: .parallel,
-            interChunkDelayMs: interChunkDelayMs,
-            postFinishDelayMs: postFinishDelayMs,
+            policy: policy,
             encodeMs: encodeMs
         )
         guard revision == token else { return false }
@@ -250,7 +254,7 @@ final class G1DisplayController: GlanceDisplay {
             G1BenchmarkSample(
                 timestamp: Date(),
                 operation: frameMode == .fullPanel640x200 ? "2D BMP 640×200" : "2D BMP 576×136",
-                strategy: "\(report.strategy.rawValue) (\(interChunkDelayMs)/\(postFinishDelayMs)ms)",
+                strategy: "\(report.strategy.rawValue) (\(policy.label))",
                 totalMs: report.durationMs,
                 encodeMs: report.encodeMs,
                 streamMs: report.streamMs,
@@ -276,8 +280,7 @@ final class G1DisplayController: GlanceDisplay {
     @discardableResult
     func showFullPanelRuler(
         invert: Bool = false,
-        interChunkDelayMs: UInt64 = 14,
-        postFinishDelayMs: UInt64 = 250
+        policy: G1BMPTransferPolicy = .standard
     ) async -> Bool {
         guard canStartLab else { return false }
         cancelActiveTasks()
@@ -317,8 +320,7 @@ final class G1DisplayController: GlanceDisplay {
             left: seq,
             right: seq,
             strategy: .parallel,
-            interChunkDelayMs: interChunkDelayMs,
-            postFinishDelayMs: postFinishDelayMs,
+            policy: policy,
             encodeMs: encodeMs
         )
         guard revision == token else { return false }
@@ -327,7 +329,7 @@ final class G1DisplayController: GlanceDisplay {
             G1BenchmarkSample(
                 timestamp: Date(),
                 operation: "640×200 X/Y Ruler",
-                strategy: "\(report.strategy.rawValue) (\(interChunkDelayMs)/\(postFinishDelayMs)ms)",
+                strategy: "\(report.strategy.rawValue) (\(policy.label))",
                 totalMs: report.durationMs,
                 encodeMs: report.encodeMs,
                 streamMs: report.streamMs,
@@ -359,8 +361,7 @@ final class G1DisplayController: GlanceDisplay {
         frameMode: G1BMPFrameMode = .fullPanel640x200,
         originX: Int = G1CanvasRenderer.defaultSafeOriginX,
         originY: Int = G1CanvasRenderer.defaultSafeOriginY,
-        interChunkDelayMs: UInt64 = 14,
-        postFinishDelayMs: UInt64 = 250
+        policy: G1BMPTransferPolicy = .standard
     ) async -> Bool {
         guard canStartLab else { return false }
         cancelActiveTasks()
@@ -386,8 +387,7 @@ final class G1DisplayController: GlanceDisplay {
             frameMode: frameMode,
             originX: originX,
             originY: originY,
-            interChunkDelayMs: interChunkDelayMs,
-            postFinishDelayMs: postFinishDelayMs
+            policy: policy
         )
     }
 
@@ -418,8 +418,7 @@ final class G1DisplayController: GlanceDisplay {
         yawDegrees: Double = 28.0,
         pitchDegrees: Double = 16.0,
         strategy: G1StereoUploadStrategy = .parallel,
-        interChunkDelayMs: UInt64 = 14,
-        postFinishDelayMs: UInt64 = 250,
+        policy: G1BMPTransferPolicy = .standard,
         invert: Bool = false
     ) async -> Bool {
         guard canStartLab else { return false }
@@ -493,8 +492,7 @@ final class G1DisplayController: GlanceDisplay {
             left: leftSeq,
             right: rightSeq,
             strategy: strategy,
-            interChunkDelayMs: interChunkDelayMs,
-            postFinishDelayMs: postFinishDelayMs,
+            policy: policy,
             encodeMs: encodeMs
         )
         guard revision == token else { return false }
@@ -504,7 +502,7 @@ final class G1DisplayController: GlanceDisplay {
             G1BenchmarkSample(
                 timestamp: Date(),
                 operation: "Stereo: \(scene.shortName)",
-                strategy: "\(strategy.rawValue) (\(interChunkDelayMs)/\(postFinishDelayMs)ms)",
+                strategy: "\(strategy.rawValue) (\(policy.label))",
                 totalMs: report.durationMs,
                 encodeMs: report.encodeMs,
                 streamMs: report.streamMs,
@@ -626,7 +624,7 @@ final class G1DisplayController: GlanceDisplay {
 
         suppressCloseEvents(for: 0.4)
         let start = Date()
-        // Open with 0x31 (type 7), then pin with 0x51 (type 9: no auto-dismiss, forwards F5 01 taps).
+        // Lab-only Even AI tap surface: open with 0x31 (type 7), then pin with 0x51 (type 9).
         guard await sendTextPage(index: 0, status: .openTapSurface) else { return false }
         try? await Task.sleep(for: .milliseconds(80))
         guard revision == token, await sendTextPage(index: 0, status: .pinTapSurface),
@@ -732,12 +730,10 @@ final class G1DisplayController: GlanceDisplay {
             if wasStream {
                 packets.append(G1PacketCodec.liveStreamStop(seq: session.nextSeq()))
             }
+            // The firmware restores auto-brightness itself when task 0x10 exits (`task_status.c:148`).
+            // Writing it again here would block BMP uploads for the next 5 s.
             packets.append(G1PacketCodec.exitDisplay())
-            // Restore auto-brightness if enabled, since task 0x10 forces auto=0.
-            if session.autoBrightness {
-                packets.append(G1PacketCodec.setBrightness(level: 0, auto: true))
-            }
-            await session.commandQueue.sendCleanup(packets, to: target)
+            await session.commandQueue.sendCleanup(packets, to: target, blankingText: activeSurface.usesEvenAIScreen)
         }
         activeSurface = .idle
         pagedTexts = []

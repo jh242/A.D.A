@@ -24,8 +24,9 @@ Legacy AI backends, SwiftAgent, SwiftMail, Glance providers, LC3 audio decoding,
 - **iOS ATT MTU & backpressure:** Size `0x15`/`0x4E` chunks from live `maximumWriteValueLength(for: .withoutResponse)` (typically 182 B on iOS) and wait on `canSendWriteWithoutResponse`.
 - **No continuous GPS:** Keep `UIBackgroundModes` limited to `bluetooth-central`.
 - **BMP CRC includes flash prefix:** `0x16` CRC-32 covers `[0x00, 0x1C, 0x00, 0x00] + bmpData`.
+- **No settings writes around a BMP:** the firmware stores no BMP chunks for 5 s after one (`docs/protocol/DISPLAY_SURFACES.md`).
 - **`0x4E` truncation:** Always clamp UTF-8 to ≤ 480 bytes on scalar boundaries.
-- **Auto brightness:** Always send `[0x01, 0x00, 0x01]` when enabling auto-brightness.
+- **Auto brightness:** Always send `[0x01, 0x00, 0x01]` when enabling auto-brightness. Don't resend it after `0x18`.
 
 ## Build & Test
 

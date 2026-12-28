@@ -181,13 +181,17 @@ enum G1AckStatus: UInt8, Sendable, Equatable {
 }
 
 /// Screen status bytes for `0x4E` (`BLE_CMD_TEXT_SET`).
+/// High nibble `0x3x`–`0x6x` is Even AI (types 7–11). Default cards use `0x71`.
 enum G1TextScreenStatus: UInt8, Sendable, Equatable {
-    /// Opens tap-enabled narrow layout (type 7, 472 px, 16 s auto-dismiss).
+    /// Even AI displaying (`0x3x`, type 7): narrow 472 px layout, 16 s stay, `F5 01` taps.
     case openTapSurface = 0x31
-    /// Pins tap-enabled layout (type 9, no auto-dismiss) when sent after `0x31`.
+    /// Even AI manual mode (`0x5x`, type 9): pinned tap layout when sent after `0x31`.
     case pinTapSurface = 0x51
-    /// Full-width 576 px layout; single taps stay firmware-local.
+    /// Full-width 576 px plain text (type 15). Single taps stay firmware-local.
     case fullWidth = 0x71
+
+    /// Default glance/card surface. Avoids Even AI chrome and the `0x3x` listening flash.
+    static let glanceDefault: G1TextScreenStatus = .fullWidth
 }
 
 /// Startup action triggered by firmware head-up gesture (`0x08` `BLE_CMD_HEAD_UP_ACTION_SET`, `ble_proto.c:360-389`).
@@ -219,6 +223,60 @@ enum G1StereoUploadStrategy: String, Sendable, Equatable, CaseIterable, Identifi
     case rawRightOnly = "Raw Right TX Only"
 
     var id: String { rawValue }
+
+    /// Target arms in send order.
+    var arms: [G1Arm] {
+        switch self {
+        case .parallel, .serialLeftThenRight: [.left, .right]
+        case .serialRightThenLeft: [.right, .left]
+        case .rawLeftOnly: [.left]
+        case .rawRightOnly: [.right]
+        }
+    }
+}
+
+/// Timing for one `0x15` → `0x20` → `0x16` upload attempt.
+struct G1BMPPace: Sendable, Equatable {
+    /// Time between consecutive `0x15` chunks on one arm.
+    let chunkIntervalMs: UInt64
+    /// Wait after the last chunk arrives so `0x20` finds the storage thread idle. If `0x20` lands
+    /// during a sector write, its leftover wake-up is taken for a settings change and arms the 5 s
+    /// debounce. `0x16` can still answer `C9` then, but the image never appears.
+    var drainMs: UInt64 = 0
+    /// Wait between the `0x20` ACK and `0x16` while the last sector is written and the CRC finalized.
+    let settleMs: UInt64
+}
+
+/// Paces to try in order until both arms accept the image.
+struct G1BMPTransferPolicy: Sendable, Equatable {
+    let paces: [G1BMPPace]
+
+    init(_ first: G1BMPPace, retries: [G1BMPPace] = []) {
+        paces = [first] + retries
+    }
+
+    /// A sector write usually finishes within 100 ms of the last chunk, but not always: a 100 ms
+    /// drain needed a retry in 1 of 60 back-to-back uploads on G1 #57.
+    static let standard = G1BMPTransferPolicy(
+        G1BMPPace(chunkIntervalMs: 14, drainMs: 200, settleMs: 50),
+        retries: [G1BMPPace(chunkIntervalMs: 24, drainMs: 400, settleMs: 300)]
+    )
+
+    /// Starts at a hand-picked pace and keeps the standard retries.
+    static func starting(at pace: G1BMPPace) -> G1BMPTransferPolicy {
+        G1BMPTransferPolicy(pace, retries: Array(standard.paces.dropFirst()))
+    }
+
+    var label: String { "\(paces[0].chunkIntervalMs)/\(paces[0].drainMs)/\(paces[0].settleMs)ms" }
+
+    /// Extra settle when the hidden rows are sent too: their sector is only written after `0x20`.
+    static let hiddenRowsSettleMs: UInt64 = 200
+    /// Time the storage thread needs to act on `0x16` before the next chunk may arrive.
+    static let resetSettleMs = 200
+    static let recoveryPace = G1BMPPace(chunkIntervalMs: 14, drainMs: 200, settleMs: 200)
+    /// `storage_commit_thread` stores no chunks until 5 s pass without a wake-up after a settings
+    /// write (`file_storage.c:262-266`). Every chunk sent in that window restarts it.
+    static let settingsDebounce = Duration.milliseconds(5_200)
 }
 
 /// Optical eye isolation mode (keeps dual-arm ESB barrier satisfied by sending a blank BMP to the muted eye).
@@ -256,6 +314,7 @@ struct G1StereoUploadReport: Sendable, Equatable {
     let rightChunks: Int
     let bytesTransferred: Int
     let pacingMs: Int
+    let attempts: Int
 
     var succeeded: Bool {
         (leftSucceeded ?? true) && (rightSucceeded ?? true)
@@ -269,9 +328,10 @@ struct G1StereoUploadReport: Sendable, Equatable {
     var summary: String {
         let lText = leftSucceeded.map { $0 ? String(format: "OK(%08X)", leftCRC32) : "ERR" } ?? "SKIP"
         let rText = rightSucceeded.map { $0 ? String(format: "OK(%08X)", rightCRC32) : "ERR" } ?? "SKIP"
+        let retryText = attempts > 1 ? " · try \(attempts)" : ""
         return String(
-            format: "%dms (enc:%d tx:%d 20:%d 16:%d · %.1f KB/s) · L:%@ · R:%@",
-            durationMs, encodeMs, streamMs, finishAckMs, showAckMs, throughputKBps, lText, rText
+            format: "%dms (enc:%d tx:%d 20:%d 16:%d · %.1f KB/s) · L:%@ · R:%@%@",
+            durationMs, encodeMs, streamMs, finishAckMs, showAckMs, throughputKBps, lText, rText, retryText
         )
     }
 }
