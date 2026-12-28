@@ -181,13 +181,17 @@ enum G1AckStatus: UInt8, Sendable, Equatable {
 }
 
 /// Screen status bytes for `0x4E` (`BLE_CMD_TEXT_SET`).
+/// High nibble `0x3x`–`0x6x` is Even AI (types 7–11). Default cards use `0x71`.
 enum G1TextScreenStatus: UInt8, Sendable, Equatable {
-    /// Opens tap-enabled narrow layout (type 7, 472 px, 16 s auto-dismiss).
+    /// Even AI displaying (`0x3x`, type 7): narrow 472 px layout, 16 s stay, `F5 01` taps.
     case openTapSurface = 0x31
-    /// Pins tap-enabled layout (type 9, no auto-dismiss) when sent after `0x31`.
+    /// Even AI manual mode (`0x5x`, type 9): pinned tap layout when sent after `0x31`.
     case pinTapSurface = 0x51
-    /// Full-width 576 px layout; single taps stay firmware-local.
+    /// Full-width 576 px plain text (type 15). Single taps stay firmware-local.
     case fullWidth = 0x71
+
+    /// Default glance/card surface. Avoids Even AI chrome and the `0x3x` listening flash.
+    static let glanceDefault: G1TextScreenStatus = .fullWidth
 }
 
 /// Startup action triggered by firmware head-up gesture (`0x08` `BLE_CMD_HEAD_UP_ACTION_SET`, `ble_proto.c:360-389`).

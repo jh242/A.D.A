@@ -6,7 +6,7 @@ All four display paths below run on stock v1.66 firmware with **zero flashing**.
 
 Source: `src/storage/file_storage.c`, `src/notify/demo_image.c`.
 
-Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto the full **576×136** active window.
+Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto the full **576×136** active window. Firmware still parks persist task 16, but types 12–14 blit the uploaded image and skip Even AI chrome.
 
 ### BMP Format (Native `640×200` Framebuffer vs Hardware-Verified `638×152` Visible Bounds)
 - **Full firmware framebuffer:** `GUI_SCREEN_WIDTH = 640`, `PANEL_FB_ROWS = 200` (`src/gui/gui.h:16-19`, `src/include/glasses_state.h:379`), matching `DEMO_IMAGE_SIZE = 0x3EBE` (`16,062 B` = `62 + 80 × 200`).
@@ -97,10 +97,12 @@ Structured card combining 5 firmware-rendered text slots with optional bitmap ch
 - Header per chunk (9 bytes): `[0x4E, seq, totalChunks, chunkIdx, screenStatus, posHi, posLo, currentPage, maxPage, ...utf8]`
 - **CRITICAL FIRMWARE BUG:** The receiver copies into a **480-byte buffer with NO bounds check**. Hosts MUST truncate UTF-8 to `<= 480` bytes on code-point boundaries.
 - Chunk payload max: 191 bytes (200-byte packet total).
-- Screen status high nibble controls tap forwarding & auto-dismiss:
-  - `0x31` (type 7): opens tap-enabled narrow layout (472 px), 16 s auto-dismiss, emits `F5 01` L/R taps.
-  - `0x51` (type 9): **pinned** tap-enabled layout (no auto-dismiss) when sent **after** `0x31`. Clean page swaps with no flash. *(Does nothing if sent directly from idle; overlays awkwardly if sent after `0x71`.)*
-  - `0x71` (type 15): full-width 576 px layout, single taps stay firmware-local.
+- Screen status high nibble selects the surface. **`0x3x` is Even AI.** Types 7–11 (`0x3x`–`0x6x`) draw the Even AI layout (`ui_even_ai_task`, 472 px, `x = 0x58..0x230`) and forward `F5 01` taps. Default A.D.A cards use `0x71`.
+  - `0x3x` (type 7): **Even AI displaying.** `0x31` opens that surface, 16 s stay, emits `F5 01` L/R taps, and can flash the stock “Even AI listening...” entry screen.
+  - `0x4x` (type 8): **Even AI display complete**, 8 s stay.
+  - `0x5x` (type 9): **Even AI manual mode.** `0x51` pins the tap-enabled layout (no auto-dismiss) when sent **after** `0x31`. Clean page swaps with no flash. *(Does nothing if sent directly from idle; overlays awkwardly if sent after `0x71`.)*
+  - `0x6x` (type 10): **Even AI network error**; stops the mic.
+  - `0x71` (type 15): full-width 576 px plain text, no Even AI chrome. Single taps stay firmware-local.
 - Deferred final ACK from master: `4E C9 <seq> <totalChunks> <lastChunkIdx>` fires *after* redraw completes.
 
 ### Live Word-by-Word Streaming (`0x52` / `0x53`)

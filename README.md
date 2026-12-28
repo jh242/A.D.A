@@ -5,7 +5,7 @@ A.D.A turns [Even Realities G1](https://www.evenrealities.com/g1) smart glasses 
 ## What it does
 
 - **Browse live information:** check both directions at a nearby or pinned NYC subway station, your next calendar event, local weather, time and G1 battery. [Set up cards](COGOS/README.md#live-cards) and preview them without glasses.
-- **Keep hands off the temples:** open with Apple Watch, Shortcuts or optional head-up. Navigate with the Watch, optional headphone gestures or G1 taps.
+- **Keep hands off the temples:** open with Apple Watch, Shortcuts or optional head-up. Navigate with the Watch or optional headphone gestures. Default cards use plain `0x4E 0x71` text; G1 single-tap paging stays on the lab Even AI surface.
 - **Choose the display:** fast native text or a custom monochrome board sent over dual BLE. Cards expire automatically, without background polling or continuous GPS.
 
 Pure Swift / SwiftUI. iOS 26+. Bundle ID: `com.jackhu.cogos`. The home-screen name is A.D.A. The Xcode project, target, scheme, and module stay `COGOS` so signing and Xcode Cloud keep working. Built almost entirely through agentic coding (Claude), with architecture and product direction by me — see `docs/` for design docs and migration plans.
