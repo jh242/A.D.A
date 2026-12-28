@@ -27,15 +27,25 @@ Allows arbitrary monochrome graphics rendered from SwiftUI / CoreGraphics onto t
    - `file_storage.c` updates `LAST_FILE_CRC` with `&msg.data[1], 4` first, then each flushed flash block.
 3. Split `stream` into chunks sized to the live ATT write limit (180 B payload at iOS's 182 B cap; firmware max 194 B). Prefix each chunk with:
    `[0x15, UInt8(chunkIndex & 0xFF), ...payload]`
-   - **Pacing (`file_msgq` depth 30):** Stream chunks at **`~14 ms`/chunk** on iOS (matching the physical BLE air rate) so `file_msgq` never silently evicts unread chunks while `storage_commit_thread` erases 4 KB MX25R6435F NOR flash sectors. Avoid firing `0x27`/`0x01`/`0x06 0x01` immediately before uploading so `storage_commit_thread`'s 5 s debounce loop (`file_storage.c:262-271`) does not stall commits.
-4. Finalize upload:
-   `[0x20, 0x0D, 0x0E]` (ACK `data[1] == 0xC9` fires **immediately on enqueue**, *before* `storage_commit_thread` finishes flashing the last 4 KB sector and computing `LAST_FILE_CRC` — `ble_proto.c:2847-2883`, `file_storage.c:176-240`).
-5. **Post-`0x20` flash-commit settle:** Wait ~`250 ms` (configurable in Lab) before sending `0x16` so `LAST_FILE_CRC` matches cleanly and returns **`ACK 0xC9`** instead of a spurious **`ERR 0xCA`**.
+   - **Padding:** pad the BMP with `0xFF` to a multiple of 4 bytes. QSPI writes must be word-sized, so an unaligned last sector fails and is retried for over a second unless it is blank.
+   - **Pacing (`file_msgq` depth 30):** one chunk per **14 ms** per arm. The radio delivers about one chunk per 15 ms per arm, so a shorter interval doesn't finish sooner.
+   - **Hidden rows:** rows `0..47` are above the waveguide cutoff and fill the fourth 4 KB flash sector by themselves. Once that sector is blank, send only the first 12,288 bytes (64 chunks instead of 83), with a CRC over what was sent.
+4. **Wait for arrival, then for the flash.** After the last chunk, send a read-only query (`0x2B`) and wait for its reply. The firmware answers in order, so the reply means every chunk has arrived. Then wait `200 ms` for the last sector write (with `100 ms`, 1 of 60 uploads needed a retry).
+   - If `0x20` lands during a sector write, its leftover semaphore reads as a settings change and arms the 5 s debounce below. **`0x16` can still answer `0xC9`, but the image never appears and the next upload fails.**
+5. Finalize upload:
+   `[0x20, 0x0D, 0x0E]` (ACK `data[1] == 0xC9` fires **immediately on enqueue** — `ble_proto.c:2847-2883`). Wait `50 ms` before `0x16`, or `250 ms` if the hidden rows were sent, because their sector is only written now.
 6. Verify CRC & display:
    `[0x16, crcBE3, crcBE2, crcBE1, crcBE0]` (ACK `data[5] == 0xC9` on match, `0xCA` on mismatch)
-   - *Debug aid:* Send ASCII `"#l0"` (`BLE_DEBUG = 1`) to stream firmware `crc cal end crc32_value ...` and `enqueue_file is full` logs over `0xF4` (`"#l1"` disables).
+   - `0x16` wipes the upload state whether or not the CRC matched, so a failed upload must be resent from chunk 0, to **both** arms. A left-only resend waits at the ESB frame lock forever.
+   - *Debug aid (breaks uploads: 0 of 4 at 14 ms with logs on):* Send ASCII `"#l0"` (`BLE_DEBUG = 1`) to stream firmware `crc cal end crc32_value ...` and `enqueue_file is full` logs over `0xF4` (`"#l1"` disables).
 7. Hide / exit back to idle:
-   `[0x18]`
+   `[0x4E, 0, 1, 0, 0, 0, 0, 0, 0]`, wait for both ACKs, then `[0x18]`.
+   - `0x18` zeroes the Even AI screen's state (task `0x10`, used by `0x15` and `0x4E`) but the screen closes about 450 ms later. A redraw in between shows the stock "Even AI listening" page. The microphone is not on. The redraw is skipped when the state block is already all zero, and the empty text packet clears the header left by the last text card. Never send it with no card up: it would open the screen.
+
+### Settings writes block uploads for 5 s
+`storage_commit_thread` handles both settings and BMP chunks. After a settings write (`0x01`, `0x03`, `0x0B`, `0x27`, `0x08` sub `03`, most of `0x26`) it stores nothing until **5 s pass without a wake-up** (`file_storage.c:262-266`), and every `0x15` chunk is a wake-up. Uploads in that window always fail, and retrying keeps the window open.
+- `G1CommandQueue` tracks these writes and waits before uploading. Don't write settings around a BMP. In particular, don't resend auto-brightness after `0x18`; the firmware restores it.
+- The glasses can start a debounce themselves (triple tap, silent mode). To detect it, send 30 or 31 chunks of `[0x15, index, 0, 0, 0, 0]`, then `0x20` and a matching `0x16`. Address `0` with no data touches neither flash nor the display, and the CRC passes only if the thread is running. The chunks also push stale pixel chunks out of the queue, which matters because the firmware takes the first chunk it dequeues as a **flash address**.
 
 ### Per-Eye Stereoscopic 3D (`L != R` BMP Upload & Hardware ESB Frame-Lock)
 Source: `src/ble/ble_proto.c:2867-2883`, `src/storage/file_storage.c:229-241`, `src/ui/ui_even_ai.c:185-192`, `src/ui/ui_raster_height.c:16-47`.
@@ -43,7 +53,7 @@ Source: `src/ble/ble_proto.c:2867-2883`, `src/storage/file_storage.c:229-241`, `
 Stock v1.66 supports **true binocular per-eye stereoscopic 3D** with zero firmware modifications:
 - **Independent Flash & CRC Verification:** Left (`_L_` slave) and Right (`_R_` master) each write their incoming `0x15` stream to their own local NOR flash at `0x001C0000` and check `0x16` (`BLE_CMD_BITMAP_SHOW`) against their **own local `LAST_FILE_CRC`**. Send `leftBMP` + `[0x16, crcLeftBE]` to `_L_` and `rightBMP` + `[0x16, crcRightBE]` to `_R_`. ESB never overwrites pixel data in `panel_buffer`.
 - **Hardware ESB Frame-Lock Barrier:** On `0x16`, each arm decodes its own `0x001C0000` BMP into its own `panel.panel_buffer` (`get_demo_image_source_from_flash()`), then sets `dash_buf->type = 0x0c` (Left/slave) and `0x0d` (Right/master). In `ui_even_ai.c:185-192`, neither arm calls `_reflash_fb_data_to_lcd` until ESB sync advances both to `0x0e` (`14`), flipping both JBD013VGA micro-LED panels on the **same ESB tick** with zero inter-eye tearing.
-- **Parallel Dual-Arm BLE Streaming:** The two uploads overlap (`async let`). At 182 B per write, the default full panel requires 90 chunks per eye. The configured sleeps alone total 90 × 14 ms + 250 ms = 1.51 s, before encoding, backpressure and ACKs. Measure actual latency in the lab.
+- **Parallel Dual-Arm BLE Streaming:** The two uploads overlap (`async let`). On G1 #57 (194 B payloads), a card takes about 1.4 s, and about 3.3 s for the first card after launch, which also checks the storage thread and sends the hidden rows.
 - **G1 Waveguide Disparity Sign Convention (`cal_panel_canvas_coord` in `ui_raster_height.c:16-47`):**
   - **Near / Pop-Out (crossed disparity):** shift Left eye **right (`+d` px)** and Right eye **left (`-d` px)** (stock `canvas_distance_gear = 1` uses `+22 / -22` px).
   - **Far / Recessed (uncrossed disparity):** shift Left eye **left (`-d` px)** and Right eye **right (`+d` px)** (stock `canvas_distance_gear = 9` uses `-16 / +16` px).
@@ -106,6 +116,6 @@ Structured card combining 5 firmware-rendered text slots with optional bitmap ch
 
 ## Brightness Quirks (Verified in `1.66_exact`)
 
-1. **Auto-brightness suspended during task `0x10`:** Displaying `0x4E` or `0x15` forces `auto_brightness = 0` until `0x18` exits to idle. Re-send `[0x01, 0x00, 0x01]` after `0x18` if auto-brightness is desired and ever appears stuck.
+1. **Auto-brightness suspended during task `0x10`:** Displaying `0x4E` or `0x15` forces `auto_brightness = 0` until `0x18` exits to idle. The firmware restores the previous value on exit (`task_status.c:148`; both arms read back `auto = 1` after 4 of 4 exits), so don't resend it: that write blocks BMP uploads for 5 s.
 2. **Manual level acts as a floor under auto:** Sending `0x01 0x2A 0x01` locks brightness at 42 even with auto enabled. Always send `[0x01, 0x00, 0x01]` for full-range auto brightness.
 3. **Ambient light sensor is on the right arm only** (`opt3007`), and lux `0` reads as "no change" (covering with a finger won't dim).

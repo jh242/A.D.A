@@ -33,9 +33,9 @@ docs/
 3. **Zero polling / declare iOS via `[0x2C, 0x02]`.** `ble_proto.c:3242` sets `phone_is_ios = 1` **only** when `[0x2C, 0x02]` is sent (ANCS alone does NOT set it, and `[0x2C, 0x01]` sets Android!). Once set, `threads.c:2992` skips the 30 s idle disconnect. Do NOT add `0x22` / `0x25` / `0x06 0x01` timers. Only `0x52` live streaming emits `0x53` keepalives, and only while streaming.
 4. **Respect iOS ATT MTU & backpressure.** Chunk `0x15` and `0x4E` using live `maximumWriteValueLength(for: .withoutResponse)` (typically 182 B on iOS, NOT 196/200 B) and gate writes on `canSendWriteWithoutResponse` / `peripheralIsReady`.
 5. **No continuous GPS.** `UIBackgroundModes` contains `bluetooth-central` only.
-5. **BMP upload (`0x15`/`0x20`/`0x16`):** 576×136 1-bpp bottom-up Windows BMP (9854 bytes). Prepend 4-byte BE flash address `0x001C0000` on chunk 0, and include those 4 bytes in the IEEE 802.3 CRC-32 sent in `0x16`.
+5. **BMP upload (`0x15`/`0x20`/`0x16`):** 576×136 1-bpp bottom-up Windows BMP (9854 bytes). Prepend 4-byte BE flash address `0x001C0000` on chunk 0, and include those 4 bytes in the IEEE 802.3 CRC-32 sent in `0x16`. Uploads fail for 5 s after any settings write, so go through `G1CommandQueue.sendStereoBMP`, which waits, checks and retries (`docs/protocol/DISPLAY_SURFACES.md`).
 6. **`0x4E` 480-byte buffer cap:** Firmware performs NO bounds check; always truncate UTF-8 at ≤ 480 bytes on scalar boundaries (`G1PacketCodec.textSetPackets`).
-7. **Auto-brightness floor:** Manual brightness clamps auto from below; send `0x01 0x00 0x01` for full-range auto brightness, and restore it after `0x18` exit.
+7. **Auto-brightness floor:** Manual brightness clamps auto from below; send `0x01 0x00 0x01` for full-range auto brightness. Don't resend it after `0x18`; the firmware restores it, and the write blocks BMP uploads for 5 s.
 
 ## Building & Testing
 
