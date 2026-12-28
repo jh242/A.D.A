@@ -89,7 +89,7 @@ enum HomeMode: Equatable {
         case .connecting: "Waiting for both arms."
         case .showingCards: "Cards close on their own after a few seconds."
         case .sending: "A display transfer is in progress."
-        case .displayInUse(let surface): "\(surface). Clear it in Protocol to show cards."
+        case .displayInUse(let surface): "\(surface). Clear it in Settings or Lab to show cards."
         case .inCase: "Take the glasses out and wear them to show cards."
         case .silent: "Looking up does nothing. While wearing them, you can still show cards from here."
         // `F5 04` means silent mode or a temperature alert, so the app waits for a read.

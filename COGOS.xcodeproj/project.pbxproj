@@ -38,6 +38,8 @@
 		93BB465AA35145A3431D24E6 /* G1PacketLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F19F64E089AAE4A1EBB2D9D7 /* G1PacketLogStore.swift */; };
 		993EDB99CF19C44B763EA564 /* G1DisplayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDD5A647C52C87BE435738F3 /* G1DisplayController.swift */; };
 		9B5896310D396361C4F85822 /* StereoLabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F7E4FB85B910115F7C2EC1 /* StereoLabView.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* LabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* LabView.swift */; };
+		C3D4E5F60718293A4B5C6D7E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E8F /* SettingsView.swift */; };
 		AE29ADE0985E08A94CED8A8A /* G1Event.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CE7ED270EE565E6729A9D94 /* G1Event.swift */; };
 		B06E875AA331DD557E0B987C /* PacketLogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B13BC51A83C7A116C7C912A /* PacketLogsView.swift */; };
 		BEEF08F3DB1A87DCAB292E48 /* Subway.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84892031C923AAE3B3C93592 /* Subway.swift */; };
@@ -115,6 +117,8 @@
 		94F7E4FB85B910115F7C2EC1 /* StereoLabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StereoLabView.swift; sourceTree = "<group>"; };
 		9BAC342621F06223B280A50D /* G1CRC32.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G1CRC32.swift; sourceTree = "<group>"; };
 		9CC9F140B401F64D40F45B9E /* G1StereoRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G1StereoRenderer.swift; sourceTree = "<group>"; };
+		B2C3D4E5F60718293A4B5C6D /* LabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabView.swift; sourceTree = "<group>"; };
+		D4E5F60718293A4B5C6D7E8F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A096EC2FC6E902A754ABD323 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		A7B1B1268978A9F6F5849EE9 /* ContextLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextLocation.swift; sourceTree = "<group>"; };
 		AA7809CC73B8B99287536B3F /* GlanceSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlanceSession.swift; sourceTree = "<group>"; };
@@ -242,7 +246,9 @@
 				ED625B9F47C1CC1453DBE54E /* ConnectView.swift */,
 				BFB5054FCFF7FD3392255888 /* DisplayHarnessView.swift */,
 				29DB840C9E65CE8B6C30956B /* HomeView.swift */,
+				B2C3D4E5F60718293A4B5C6D /* LabView.swift */,
 				4B13BC51A83C7A116C7C912A /* PacketLogsView.swift */,
+				D4E5F60718293A4B5C6D7E8F /* SettingsView.swift */,
 				94F7E4FB85B910115F7C2EC1 /* StereoLabView.swift */,
 			);
 			path = Views;
@@ -456,7 +462,9 @@
 				1F531460CCCE7ACFAD4CBC9C /* HeadphoneGestures.swift in Sources */,
 				3FF46FDF9056196791E1B87A /* HomeStatus.swift in Sources */,
 				F4288EFCCCDA2672BE07E4B2 /* HomeView.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* LabView.swift in Sources */,
 				B06E875AA331DD557E0B987C /* PacketLogsView.swift in Sources */,
+				C3D4E5F60718293A4B5C6D7E /* SettingsView.swift in Sources */,
 				9B5896310D396361C4F85822 /* StereoLabView.swift in Sources */,
 				BEEF08F3DB1A87DCAB292E48 /* Subway.swift in Sources */,
 				DB8D981EA3B33C8F5D172439 /* WatchBridge.swift in Sources */,

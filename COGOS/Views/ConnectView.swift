@@ -21,7 +21,6 @@ struct ConnectView: View {
             diagnosticsSection
             controlsSection
         }
-        .navigationTitle("A.D.A Protocol Lab")
         .onAppear {
             autoBrightness = session.autoBrightness
             headUpAngle = session.headUpAngle
@@ -190,7 +189,7 @@ struct ConnectView: View {
         } header: {
             Text("Posture & Gate 0 Protocol Probes")
         } footer: {
-            Text("Desk-mode test: tap Suppress (0x02), look up at your upper monitor, and verify the lenses stay dark while F5 02 ↑ still increments. Enable FW Debug Logs (#l0) to stream LAST_FILE_CRC & file_msgq logs over 0xF4 into Logs / Lab Report.")
+            Text("Desk-mode test: tap Suppress (0x02), look up at your upper monitor, and verify the lenses stay dark while F5 02 ↑ still increments. Enable FW Debug Logs (#l0) to stream LAST_FILE_CRC & file_msgq logs over 0xF4 into the Logs pane and Lab Report.")
         }
     }
 
@@ -234,7 +233,7 @@ struct ConnectView: View {
         } header: {
             Text("Hardware Canvas Height & Uniform Depth (0x26 / 0x3B)")
         } footer: {
-            Text("Firmware gear 1 (+22/-22 px near) .. gear 9 (-16/+16 px far) shifts the entire mono 576×136 window uniformly. Use the Stereo 3D tab for true multi-plane per-eye depth.")
+            Text("Firmware gear 1 (+22/-22 px near) .. gear 9 (-16/+16 px far) shifts the entire mono 576×136 window uniformly. Use the Stereo pane for true multi-plane per-eye depth.")
         }
     }
 

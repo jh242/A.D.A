@@ -15,7 +15,7 @@ xcodebuild test -project COGOS.xcodeproj -scheme COGOS -destination 'platform=iO
 
 ## Live cards
 
-Start on **Home**. The top shows the current mode, battery for each arm and the case, and what is charging. **Input** sets what looking up does, headphone gestures and the card sources. **Output** sets card style, brightness and silent mode, with a deck preview below. These settings use the same commands as Protocol.
+Start on **Home**. The top shows the current mode, battery for each arm and the case, and what is charging. **Input** sets what looking up does, headphone gestures and the card sources. **Output** sets card style, brightness and silent mode, with a deck preview below. **Settings** holds disconnect, head-up angle, wear detection and clear display. **Lab** holds Protocol, Stereo, Surfaces and Logs.
 
 With no permissions the deck shows local time, date and the last G1 battery readings. Use **Refresh preview** without glasses, or **Show on G1** with a worn, connected pair. Opening from the Watch, head-up or **Show glance** Shortcut checks the same sources. No card interrupts you.
 
@@ -31,7 +31,7 @@ Nearby sources use a recent fix or a single foreground location request. There i
 
 Use Xcode with both iOS and watchOS 26+ SDKs. The iPhone target embeds the `COGOSWatch` companion; signing on hardware also requires provisioning `com.jackhu.cogos.watchkitapp`.
 
-1. Wear a connected G1 and clear other lab surfaces. Under **Surfaces → Shared interaction lab**, load the two samples. Nothing is sent until requested. Samples expire after 10 minutes or on process exit.
+1. Wear a connected G1 and clear other lab surfaces. Open **Lab**, choose **Surfaces**, and load the two samples in Shared interaction lab. Nothing is sent until requested. Samples expire after 10 minutes or on process exit.
 2. Press **Show**, run the **Show glance** Shortcut, or use **Show cards** on the Watch. For optional head-up activation, set **When I look up** to **Cards** on Home. This disables the stock dashboard and turns on the app trigger. Restore the previous firmware mode after testing.
 3. Switch between phone controls, G1 taps, and the Watch app's buttons, Digital Crown or supported Double Tap shortcut. Confirm the same page advances. Leave the Watch app in front for those controls.
 4. Optionally enable **Headphone gestures** before opening a card. With motion permission and compatible headphones, nod and return to neutral for next, or shake to dismiss. No microphone is opened. Verify motion availability with the phone locked separately.
@@ -39,12 +39,12 @@ Use Xcode with both iOS and watchOS 26+ SDKs. The iPhone target embeds the `COGO
 
 ## Structure
 
-- `App/` — `COGOSApp`, `AppState`, `ContentView` (Home and four lab tabs)
+- `App/` — `COGOSApp`, `AppState`, `ContentView` (Home, Lab and Settings)
 - `Glance/` — on-demand sources, snapshots, interruption policy, interaction lifecycle, Watch bridge, headphone gestures and App Intent
 - `../Shared/` and `../COGOSWatch/` — navigation commands and paired Watch remote
 - `G1/` — zero-polling v1.66 BLE transport, `G1CommandQueue` actor, codecs, CRC-32, `0xF5` events, `G1DeviceSession`
 - `Display/` — 576×136 1-bpp BMP renderer (`G1CanvasRenderer`), `G1DisplayController`, demo cards
-- `Views/` — `HomeView`, `ConnectView`, `DisplayHarnessView`, `PacketLogsView`
+- `Views/` — `HomeView`, `LabView`, `SettingsView`, `ConnectView`, `StereoLabView`, `DisplayHarnessView`, `PacketLogsView`
 - `Supporting/` — `Info.plist`, `COGOS.entitlements`, icons
 
 See [`docs/protocol/`](../docs/protocol/) for the receiver-verified v1.66 protocol reference and [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) for the Phase 4 hands-free input roadmap.
