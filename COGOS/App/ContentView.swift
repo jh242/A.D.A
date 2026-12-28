@@ -4,10 +4,10 @@ struct ContentView: View {
     var body: some View {
         TabView {
             NavigationStack {
-                CardsView()
+                HomeView()
             }
             .tabItem {
-                Label("Cards", systemImage: "rectangle.stack")
+                Label("Home", systemImage: "house")
             }
 
             NavigationStack {
