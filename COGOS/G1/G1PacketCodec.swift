@@ -15,6 +15,15 @@ enum G1PacketCodec {
     static let bmpFlashAddress = Data([0x00, 0x1C, 0x00, 0x00])
     /// Firmware max payload bytes after `[0x15, chunkIndex]` per BMP upload packet.
     static let bmpMaxChunkPayloadBytes = 194
+    /// The three 4 KB flash sectors that hold every visible row of a 640×200 BMP. Rows are stored
+    /// bottom-up, so the fourth sector is rows 0–47, which sit above the waveguide cutoff.
+    static let bmpVisibleBytes = 3 * 4096
+    /// Enough chunks to displace the 30-entry `file_msgq`. On stock v1.66 the 33rd short packet in a
+    /// row went missing, so stay below that with the query that follows.
+    static let bmpProbeChunkCounts = [30, 31]
+    static let bmpUploadFinish = Data([G1Opcode.fileUploadComplete.rawValue, 0x0D, 0x0E])
+    /// `0x16` with a zero CRC. It is always rejected, and the rejection wipes a partial upload.
+    static let bmpUploadReset = Data([G1Opcode.bitmapShow.rawValue, 0, 0, 0, 0])
     /// Default safe ATT write-without-response length on iOS (ATT MTU 185 - 3).
     static let defaultIOSMaxWriteLength = 182
     /// Firmware `0x4E` reassembly buffer cap (firmware performs NO bounds check).
@@ -30,6 +39,21 @@ enum G1PacketCodec {
         let finish: Data
         let show: Data
         let crc32: UInt32
+        /// The same image without its blank hidden rows, for glasses that already store them blank.
+        var short: Short?
+
+        var shortened: BMPUploadSequence {
+            guard let short else { return self }
+            return BMPUploadSequence(chunks: short.chunks, finish: finish, show: short.show, crc32: short.crc32)
+        }
+
+        var byteCount: Int { chunks.reduce(finish.count + show.count) { $0 + $1.count } }
+
+        struct Short: Sendable, Equatable {
+            let chunks: [Data]
+            let show: Data
+            let crc32: UInt32
+        }
     }
 
     // MARK: - Session & Device Settings
@@ -156,6 +180,9 @@ enum G1PacketCodec {
         Data([G1Opcode.status.rawValue, 0x05, 0x00, seq, 0x01])
     }
 
+    /// `0x4E` with an all-zero header and no text. It empties the card without changing its type.
+    static let blankText = Data([G1Opcode.textSet.rawValue, 0, 1, 0, 0, 0, 0, 0, 0])
+
     /// Closes/exits the active display surface back to idle (`0x18`).
     static func exitDisplay() -> Data {
         Data([G1Opcode.bitmapHide.rawValue])
@@ -204,6 +231,20 @@ enum G1PacketCodec {
         ])
     }
 
+    /// Settings writes that make the storage thread debounce for 5 s (`ble_req.c:146-287`,
+    /// `ble_proto.c:2861,2925-3010`), during which it does not drain BMP chunks.
+    static func armsSettingsDebounce(_ packet: Data) -> Bool {
+        guard let first = packet.first, let opcode = G1Opcode(rawValue: first) else { return false }
+        switch opcode {
+        case .brightnessSet, .silentModeSet, .headUpAngleSet, .wearDetectionSet: return true
+        // `08 .. 03 <mode>` writes the head-up mode; sub `04` only reads it.
+        case .headUpActionSet: return packet.count > 4 && packet[packet.startIndex + 4] == 0x03
+        // `26 .. 08` (head-up mic) stays in RAM.
+        case .hardwareSet: return packet.count > 4 && packet[packet.startIndex + 4] != 0x08
+        default: return false
+        }
+    }
+
     // MARK: - Custom 1-bpp BMP (`0x15` / `0x20` / `0x16`)
 
     /// Encodes a 1-bpp Windows BMP into the v1.66 flash upload sequence.
@@ -214,38 +255,46 @@ enum G1PacketCodec {
         bmpData: Data,
         maxWriteLength: Int = 196
     ) -> BMPUploadSequence {
-        var stream = Data(capacity: bmpFlashAddress.count + bmpData.count)
-        stream.append(bmpFlashAddress)
-        stream.append(bmpData)
+        // QSPI writes must be a multiple of 4 bytes. An unaligned last sector fails and is retried
+        // for over a second unless it happens to be blank (`flash_settings.c:273-330`).
+        var file = bmpData
+        while file.count % 4 != 0 { file.append(0xFF) }
 
-        let crc = G1CRC32.checksum(stream)
-        let maxPayload = min(bmpMaxChunkPayloadBytes, max(20, maxWriteLength - 2))
+        let (chunks, crc) = bmpChunks(file: file, maxWriteLength: maxWriteLength)
+        var sequence = BMPUploadSequence(chunks: chunks, finish: bmpUploadFinish, show: bmpShow(crc: crc), crc32: crc)
 
-        var chunks: [Data] = []
-        chunks.reserveCapacity((stream.count + maxPayload - 1) / maxPayload)
-        var offset = 0
-        var index = 0
-        while offset < stream.count {
-            let end = min(offset + maxPayload, stream.count)
-            var packet = Data(capacity: 2 + (end - offset))
-            packet.append(G1Opcode.fileUpload.rawValue)
-            packet.append(UInt8(index & 0xFF))
-            packet.append(stream.subdata(in: offset..<end))
-            chunks.append(packet)
-            offset = end
-            index += 1
+        if file.count > bmpVisibleBytes, file.dropFirst(bmpVisibleBytes).allSatisfy({ $0 == 0xFF }) {
+            let (chunks, crc) = bmpChunks(file: file.prefix(bmpVisibleBytes), maxWriteLength: maxWriteLength)
+            sequence.short = .init(chunks: chunks, show: bmpShow(crc: crc), crc32: crc)
         }
+        return sequence
+    }
 
-        let finish = Data([G1Opcode.fileUploadComplete.rawValue, 0x0D, 0x0E])
-        let show = Data([
-            G1Opcode.bitmapShow.rawValue,
-            UInt8((crc >> 24) & 0xFF),
-            UInt8((crc >> 16) & 0xFF),
-            UInt8((crc >> 8) & 0xFF),
-            UInt8(crc & 0xFF)
-        ])
+    private static func bmpChunks(file: Data, maxWriteLength: Int) -> (chunks: [Data], crc: UInt32) {
+        let stream = bmpFlashAddress + file
+        let maxPayload = min(bmpMaxChunkPayloadBytes, max(20, maxWriteLength - 2))
+        let chunks = stride(from: 0, to: stream.count, by: maxPayload).enumerated().map { index, offset in
+            Data([G1Opcode.fileUpload.rawValue, UInt8(index & 0xFF)])
+                + stream[offset..<min(offset + maxPayload, stream.count)]
+        }
+        return (chunks, G1CRC32.checksum(stream))
+    }
 
-        return BMPUploadSequence(chunks: chunks, finish: finish, show: show, crc32: crc)
+    /// An upload of nothing: every chunk carries flash address `0` and no data, so the firmware
+    /// neither writes flash nor opens the display, yet its `0x16` passes only if the storage thread
+    /// processed the chunks (`file_storage.c:125-187`).
+    ///
+    /// `file_msgq` holds 30 entries, so 30 or more chunks also displace anything stuck in it. That
+    /// matters because the firmware reads the first chunk it dequeues as a flash address.
+    static func bmpProbeSequence(chunkCount: Int) -> BMPUploadSequence {
+        let address = Data(count: 4)
+        let chunks = (0..<chunkCount).map { Data([G1Opcode.fileUpload.rawValue, UInt8($0)]) + address }
+        let crc = G1CRC32.checksum(Data(count: address.count * chunkCount))
+        return BMPUploadSequence(chunks: chunks, finish: bmpUploadFinish, show: bmpShow(crc: crc), crc32: crc)
+    }
+
+    static func bmpShow(crc: UInt32) -> Data {
+        withUnsafeBytes(of: crc.bigEndian) { Data([G1Opcode.bitmapShow.rawValue]) + $0 }
     }
 
     // MARK: - Hybrid Navigation Card (`0x0A`)

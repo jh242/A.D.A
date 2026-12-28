@@ -191,6 +191,37 @@ final class G1PacketCodecTests: XCTestCase {
         XCTAssertGreaterThan(ios.chunks.count, full.chunks.count)
     }
 
+    func testBMPUploadSequencePadsToAWholeFlashWord() {
+        let seq = G1PacketCodec.bmpUploadSequence(bmpData: Data(repeating: 0xAA, count: 9854))
+        let file = Data(seq.chunks.flatMap { $0.dropFirst(2) }).dropFirst(4)
+        XCTAssertEqual(file.count, 9856)
+        XCTAssertEqual(Array(file.suffix(3)), [0xAA, 0xFF, 0xFF])
+    }
+
+    func testBMPShortSequenceIsAPrefixOfTheVisibleSectors() throws {
+        var bmp = Data(repeating: 0xAA, count: 12_288)
+        bmp.append(Data(repeating: 0xFF, count: 3_774))
+        let seq = G1PacketCodec.bmpUploadSequence(bmpData: bmp)
+        let short = try XCTUnwrap(seq.short)
+        let stream = Data(short.chunks.flatMap { $0.dropFirst(2) })
+        XCTAssertEqual(stream, G1PacketCodec.bmpFlashAddress + bmp.prefix(12_288))
+        XCTAssertEqual(short.crc32, G1CRC32.checksum(stream))
+        XCTAssertEqual(short.show, G1PacketCodec.bmpShow(crc: short.crc32))
+
+        bmp[12_288] = 0xFE
+        XCTAssertNil(G1PacketCodec.bmpUploadSequence(bmpData: bmp).short)
+    }
+
+    func testOnlySettingsWritesArmTheStorageDebounce() {
+        XCTAssertTrue(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.setBrightness(level: 0, auto: true)))
+        XCTAssertTrue(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.setWearDetection(true)))
+        XCTAssertTrue(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.setHeadUpMode(.none, seq: 1)))
+        XCTAssertFalse(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.getHeadUpMode(seq: 1)))
+        XCTAssertFalse(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.setHeadUpMicDisabled(true, seq: 1)))
+        XCTAssertFalse(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.getBrightness()))
+        XCTAssertFalse(G1PacketCodec.armsSettingsDebounce(G1PacketCodec.exitDisplay()))
+    }
+
     func testNavigationCardTextClampsBoundsAndEncodesFiveNullTerminatedStrings() {
         let pkt = G1PacketCodec.navigationCardText(
             seq: 0x05,
