@@ -76,39 +76,35 @@ struct PacketLogsView: View {
                 packetsList
             }
         }
-        .navigationTitle("Lab Logs")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                HStack(spacing: 12) {
-                    Button {
-                        copyReport()
-                    } label: {
-                        Label(
-                            copiedFeedback ? "Copied" : "Copy Report",
-                            systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
-                        )
-                    }
-
-                    Menu {
-                        ShareLink(
-                            item: reportText,
-                            preview: SharePreview("A.D.A Lab Report")
-                        ) {
-                            Label("Share Markdown Report", systemImage: "square.and.arrow.up")
-                        }
-
-                        Button {
-                            copyRawFrames()
-                        } label: {
-                            Label("Copy Raw Frames", systemImage: "list.bullet.rectangle")
-                        }
-                        .disabled(logStore.entries.isEmpty)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    copyReport()
+                } label: {
+                    Label(
+                        copiedFeedback ? "Copied" : "Copy Report",
+                        systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
+                    )
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
+
+                Menu {
+                    ShareLink(
+                        item: reportText,
+                        preview: SharePreview("A.D.A Lab Report")
+                    ) {
+                        Label("Share Markdown Report", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        copyRawFrames()
+                    } label: {
+                        Label("Copy Raw Frames", systemImage: "list.bullet.rectangle")
+                    }
+                    .disabled(logStore.entries.isEmpty)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+
                 Button("Clear", role: .destructive) {
                     logStore.clear()
                 }

@@ -33,7 +33,7 @@ struct CardsView: View {
                 if app.display.canShowGlance || glance.isOpen {
                     Text(glance.status).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Connect and wear your glasses, then clear any lab display.")
+                    Text("Connect and wear your glasses to show cards.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -129,7 +129,7 @@ struct CardsView: View {
             } header: {
                 Text("On the glasses")
             } footer: {
-                Text("Custom boards take longer to transfer. Power saving uses fast text. For head-up, select Suppress under Protocol. With compatible headphones, nod for next or shake to close.")
+                Text("Custom boards take longer to transfer. Power saving uses fast text. For head-up, turn on Show cards on head-up under Glasses. With compatible headphones, nod for next or shake to close.")
             }
             .disabled(busy)
         }
