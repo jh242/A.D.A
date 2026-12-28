@@ -12,12 +12,13 @@ Legacy AI backends, SwiftAgent, SwiftMail, Glance providers, LC3 audio decoding,
 
 ```text
 COGOS/
-  App/        COGOSApp, AppState, ContentView (3-tab harness)
+  App/        COGOSApp, AppState, ContentView (Home, Lab and Settings)
   G1/         G1Identifiers, G1CRC32, G1Command, G1Event, G1PacketCodec,
               G1Transport (dual-arm CBCentralManager + G1CommandQueue actor),
               G1DeviceSession
   Display/    G1CanvasRenderer (576×136 1-bpp BMP), G1DisplayController, DemoCards
-  Views/      ConnectView, DisplayHarnessView, PacketLogsView
+  Views/      HomeView, LabView, SettingsView, ConnectView, StereoLabView,
+              DisplayHarnessView, PacketLogsView
   Supporting/ Info.plist, COGOS.entitlements, icon-120.png
 COGOSTests/   Unit tests for CRC32, packet codec, F5 event parser, BMP renderer
 docs/

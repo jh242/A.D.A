@@ -34,7 +34,6 @@ struct StereoLabView: View {
             transportProtocolSection
             telemetrySection
         }
-        .navigationTitle("Stereo 3D Lab")
         .onAppear {
             refreshPreview()
         }
